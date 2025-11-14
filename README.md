@@ -36,7 +36,7 @@ PeptiVerse includes the following property predictors:
 |-----------|----------------|----------|
 | **Non-Hemolysis** | 0.7902 | 0.8260 |
 | **Solubility** | 0.6016 | 0.5767 |
-| **Nonfouling** | TBD | TBD |
+| **Nonfouling** | 0.9327 | 0.8774 |
 
 #### Regression Predictors
 
