@@ -46,7 +46,6 @@ models/nonfouling-xgboost_smiles.json filter=lfs diff=lfs merge=lfs -text
 models/fixed_hemo.json filter=lfs diff=lfs merge=lfs -text
 models/fixed_permeability.json filter=lfs diff=lfs merge=lfs -text
 models/solubility-xgboost_smiles.json filter=lfs diff=lfs merge=lfs -text
-models/binding-affinity_smiles.pt filter=lfs diff=lfs merge=lfs -text
 models/enhancer_class_hparams.yaml filter=lfs diff=lfs merge=lfs -text
 embeddings/binding/data-00000-of-00001.arrow filter=lfs diff=lfs merge=lfs -text
 embeddings/binding/dataset_info.json filter=lfs diff=lfs merge=lfs -text
@@ -88,5 +87,6 @@ models filter=lfs diff=lfs merge=lfs -text
 training_data filter=lfs diff=lfs merge=lfs -text
 README.md filter=lfs diff=lfs merge=lfs -text
 embeddings filter=lfs diff=lfs merge=lfs -text
+models/binding_affinity_for_smiles.pt filter=lfs diff=lfs merge=lfs -text
 *.zip !text !filter !merge !diff
 *.tar.gz !text !filter !merge !diff
