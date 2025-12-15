@@ -6,14 +6,28 @@
       "dtype": "string",
       "_type": "Value"
     },
+    "label": {
+      "dtype": "float64",
+      "_type": "Value"
+    },
     "embedding": {
       "feature": {
-        "dtype": "float32",
+        "feature": {
+          "dtype": "float16",
+          "_type": "Value"
+        },
+        "_type": "List"
+      },
+      "_type": "List"
+    },
+    "attention_mask": {
+      "feature": {
+        "dtype": "int8",
         "_type": "Value"
       },
       "_type": "List"
     },
-    "label": {
+    "length": {
       "dtype": "int64",
       "_type": "Value"
     }
