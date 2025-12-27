@@ -1,0 +1,64 @@
+{
+  "builder_name": "generator",
+  "citation": "",
+  "config_name": "default",
+  "dataset_name": "generator",
+  "dataset_size": 2294213079,
+  "description": "",
+  "download_checksums": {},
+  "download_size": 0,
+  "features": {
+    "sequence": {
+      "dtype": "string",
+      "_type": "Value"
+    },
+    "label": {
+      "dtype": "int64",
+      "_type": "Value"
+    },
+    "embedding": {
+      "feature": {
+        "feature": {
+          "dtype": "float16",
+          "_type": "Value"
+        },
+        "length": 768,
+        "_type": "List"
+      },
+      "_type": "List"
+    },
+    "attention_mask": {
+      "feature": {
+        "dtype": "int8",
+        "_type": "Value"
+      },
+      "_type": "List"
+    },
+    "length": {
+      "dtype": "int64",
+      "_type": "Value"
+    }
+  },
+  "homepage": "",
+  "license": "",
+  "size_in_bytes": 2294213079,
+  "splits": {
+    "train": {
+      "name": "train",
+      "num_bytes": 2294213079,
+      "num_examples": 3436,
+      "shard_lengths": [
+        2000,
+        1000,
+        436
+      ],
+      "dataset_name": "generator"
+    }
+  },
+  "version": {
+    "version_str": "0.0.0",
+    "major": 0,
+    "minor": 0,
+    "patch": 0
+  }
+}

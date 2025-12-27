@@ -1,0 +1,39 @@
+{
+  "n_samples": 800,
+  "wall_time_s": 10.33897652500309,
+  "throughput_samples_per_s": 77.37709801984107,
+  "gpu_total_kernel_ms": 18.95020805299282,
+  "gpu_ms_per_sample": 0.023687760066241025,
+  "gpu_avg_ms_per_batch": 0.3790041610598564,
+  "gpu_peak_mem_MB": 52.2919921875,
+  "telemetry_pre": {
+    "cpu_freq_current_MHz": 1418.4635178571427,
+    "cpu_freq_max_MHz": 4000.0,
+    "cpu_util_pct": 17.5,
+    "cpu_count_logical": 224,
+    "cpu_count_physical": 112,
+    "gpu_util_pct": 0,
+    "gpu_mem_util_pct": 0,
+    "gpu_mem_used_MB": 1663.0625,
+    "gpu_mem_total_MB": 183359.0,
+    "gpu_sm_clock_MHz": 1965,
+    "gpu_mem_clock_MHz": 3996,
+    "gpu_power_W": 197.352,
+    "gpu_temp_C": 35
+  },
+  "telemetry_post": {
+    "cpu_freq_current_MHz": 1606.6151875,
+    "cpu_freq_max_MHz": 4000.0,
+    "cpu_util_pct": 15.7,
+    "cpu_count_logical": 224,
+    "cpu_count_physical": 112,
+    "gpu_util_pct": 0,
+    "gpu_mem_util_pct": 0,
+    "gpu_mem_used_MB": 1663.0625,
+    "gpu_mem_total_MB": 183359.0,
+    "gpu_sm_clock_MHz": 1965,
+    "gpu_mem_clock_MHz": 3996,
+    "gpu_power_W": 197.167,
+    "gpu_temp_C": 35
+  }
+}

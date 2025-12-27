@@ -1,0 +1,46 @@
+{
+  "citation": "",
+  "description": "",
+  "features": {
+    "target_sequence": {
+      "dtype": "string",
+      "_type": "Value"
+    },
+    "sequence": {
+      "dtype": "string",
+      "_type": "Value"
+    },
+    "label": {
+      "dtype": "float64",
+      "_type": "Value"
+    },
+    "target_embedding": {
+      "feature": {
+        "dtype": "float32",
+        "_type": "Value"
+      },
+      "_type": "List"
+    },
+    "binder_embedding": {
+      "feature": {
+        "dtype": "float32",
+        "_type": "Value"
+      },
+      "_type": "List"
+    },
+    "smiles_iptm_score": {
+      "dtype": "float64",
+      "_type": "Value"
+    },
+    "affinity": {
+      "dtype": "float64",
+      "_type": "Value"
+    },
+    "affinity_class": {
+      "dtype": "string",
+      "_type": "Value"
+    }
+  },
+  "homepage": "",
+  "license": ""
+}
