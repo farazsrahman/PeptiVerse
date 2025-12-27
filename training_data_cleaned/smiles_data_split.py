@@ -7,6 +7,11 @@ from rdkit import Chem, DataStructs
 from rdkit.Chem import AllChem
 from rdkit.ML.Cluster import Butina
 from lightning.pytorch import seed_everything
+import torch
+from tqdm import tqdm
+from transformers import AutoModelForMaskedLM
+from datasets import Dataset, DatasetDict
+from tokenizer.my_tokenizers import SMILES_SPE_Tokenizer
 
 seed_everything(1986)
 
@@ -83,20 +88,6 @@ df[df["split"] == "val"].to_csv("caco2_val.csv", index=False)
 df.to_csv("caco2_meta_with_split.csv", index=False)
 
 print(df["split"].value_counts())
-
-
-import numpy as np
-import torch
-from tqdm import tqdm
-from datasets import Dataset
-import pandas as pd
-import pandas as pd
-import numpy as np
-import torch
-from transformers import AutoModelForMaskedLM
-from datasets import Dataset, DatasetDict
-from tqdm import tqdm
-from tokenizer.my_tokenizers import SMILES_SPE_Tokenizer
 
 # ======================
 # Config

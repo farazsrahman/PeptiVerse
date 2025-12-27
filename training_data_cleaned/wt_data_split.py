@@ -5,6 +5,14 @@ import numpy as np
 import os
 import pandas as pd
 from lightning.pytorch import seed_everything
+import torch
+from tqdm import tqdm
+from datasets import Dataset, DatasetDict, Features, Value, Sequence
+from transformers import AutoModelForMaskedLM
+import sys
+from transformers import AutoTokenizer, EsmModel
+from datasets import Dataset, DatasetDict
+import tqdm
 
 seed_everything(1986)
 # -------------------------
@@ -169,185 +177,165 @@ print("  - sol_meta_with_split.csv")
 print("  - sol_train.csv")
 print("  - sol_val.csv")
 
-import os
-import numpy as np
-import torch
-import pandas as pd
-from tqdm import tqdm
-from datasets import Dataset, DatasetDict, Features, Value, Sequence
-from transformers import AutoModelForMaskedLM
 
-import sys
-from tokenizer.my_tokenizers import SMILES_SPE_Tokenizer
+device = torch.device("cuda:0")
+print(f"Using device: {device}")
 
-MAX_LENGTH = 768
-BATCH_SIZE = 128
+meta_path = "./Classifier_Weight/training_data_cleaned/nf/nf_meta_with_split.csv"
+save_path = "./Classifier_Weight/training_data_cleaned/nf/nf_wt_with_embeddings"
 
-TRAIN_CSV = "./Classifier_Weight/training_data_cleaned/nf_smiles_train.csv"
-VAL_CSV   = "./Classifier_Weight/training_data_cleaned/nf_smiles_val.csv"
+tokenizer = AutoTokenizer.from_pretrained("facebook/esm2_t33_650M_UR50D")
+model = EsmModel.from_pretrained("facebook/esm2_t33_650M_UR50D")
+model = model.to(device)
+model.eval()
 
-SMILES_COL = "SMILES"
-LABEL_COL  = "label"
 
-OUT_POOLED = "./Classifier_Weight/training_data_cleaned/nf/nf_smiles_with_embeddings"
-OUT_FULL   = OUT_POOLED + "_unpooled"
+def compute_embeddings(sequences, batch_size=32):
+    """Return numpy array of shape (N, hidden_dim)."""
+    embeddings = []
+    for i in tqdm.trange(0, len(sequences), batch_size):
+        batch_sequences = sequences[i:i + batch_size]
 
-device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        inputs = tokenizer(
+            batch_sequences,
+            padding=True,
+            max_length=1022,
+            truncation=True,
+            return_tensors="pt"
+        )
+        inputs = {k: v.to(device) for k, v in inputs.items()}
 
-tokenizer = SMILES_SPE_Tokenizer(
-    "./Classifier_Weight/tokenizer/new_vocab.txt",
-    "./Classifier_Weight/tokenizer/new_splits.txt",
-)
+        with torch.no_grad():
+            outputs = model(**inputs)
+            last_hidden_states = outputs.last_hidden_state  # (B, L, H)
 
-embedding_model = AutoModelForMaskedLM.from_pretrained("aaronfeller/PeptideCLM-23M-all").roformer
-embedding_model.to(device).eval()
+            attention_mask = inputs["attention_mask"].unsqueeze(-1)
+            masked_hidden_states = last_hidden_states * attention_mask
+            sum_hidden_states = masked_hidden_states.sum(dim=1)
+            seq_lengths = attention_mask.sum(dim=1)
+            batch_embeddings = sum_hidden_states / seq_lengths  # (B, H)
 
-H = int(embedding_model.config.hidden_size)
+        embeddings.append(batch_embeddings.cpu())
 
-def get_special_ids(tokenizer):
-    cand = [
-        getattr(tokenizer, "pad_token_id", None),
-        getattr(tokenizer, "cls_token_id", None),
-        getattr(tokenizer, "sep_token_id", None),
-        getattr(tokenizer, "bos_token_id", None),
-        getattr(tokenizer, "eos_token_id", None),
-        getattr(tokenizer, "mask_token_id", None),
-    ]
-    return sorted({x for x in cand if x is not None})
+    return torch.cat(embeddings, dim=0).numpy()
 
-SPECIAL_IDS = get_special_ids(tokenizer)
-SPECIAL_IDS_T = torch.tensor(SPECIAL_IDS, device=device, dtype=torch.long) if len(SPECIAL_IDS) else None
+
+def create_and_save_datasets():
+    # Load sequences + labels + splits
+    meta = pd.read_csv(meta_path)
+    sequences = meta["sequence"].tolist()
+    labels = meta["label"].tolist()
+    splits = meta["split"].tolist()
+
+    print(f"Total sequences: {len(sequences)}")
+    print("Split counts:", pd.Series(splits).value_counts().to_dict())
+
+    print("Computing ESM embeddings...")
+    embeddings = compute_embeddings(sequences)  # shape (N, H)
+
+    full_ds = Dataset.from_dict({
+        "sequence": sequences,
+        "embedding": embeddings,
+        "label": labels,
+        "split": splits,
+    })
+
+    # Split into train / val, then drop the 'split' column
+    train_ds = full_ds.filter(lambda x: x["split"] == "train")
+    val_ds   = full_ds.filter(lambda x: x["split"] == "val")
+
+    train_ds = train_ds.remove_columns("split")
+    val_ds   = val_ds.remove_columns("split")
+
+    ds_dict = DatasetDict({
+        "train": train_ds,
+        "val": val_ds,
+    })
+
+    ds_dict.save_to_disk(save_path)
+    print(f"Saved DatasetDict with train/val to: {save_path}")
+    print("Train size:", len(ds_dict["train"]))
+    print("Val size:", len(ds_dict["val"]))
+
+    return ds_dict
+
+
+ds = create_and_save_datasets()
+
+ex = ds["train"][0]
+print("\nExample from train:")
+print("Sequence:", ex["sequence"])
+print("Embedding shape:", np.array(ex["embedding"]).shape)
+print("Label:", ex["label"])
+
+torch.cuda.empty_cache()
+
+meta_path = "./Classifier_Weight/training_data_cleaned/nf/nf_meta_with_split.csv"
+save_path = "./Classifier_Weight/training_data_cleaned/nf/nf_wt_with_embeddings_unpooled"
+
+tokenizer = AutoTokenizer.from_pretrained("facebook/esm2_t33_650M_UR50D")
+model = EsmModel.from_pretrained("facebook/esm2_t33_650M_UR50D", add_pooling_layer=False).to(device).eval()
+
+cls_id = tokenizer.cls_token_id
+eos_id = tokenizer.eos_token_id
 
 @torch.no_grad()
-def embed_batch_return_both(batch_sequences):
-    tok = tokenizer(
-        batch_sequences,
-        return_tensors="pt",
-        padding=True,
-        max_length=MAX_LENGTH,
-        truncation=True,
-    )
-    input_ids = tok["input_ids"].to(device)
-    attention_mask = tok["attention_mask"].to(device)
+def embed_one(seq, max_length=1022):
+    inputs = tokenizer(seq, padding=False, truncation=True, max_length=max_length, return_tensors="pt")
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+    out = model(**inputs)
+    h = out.last_hidden_state[0]                # (L, H)
+    attn = inputs["attention_mask"][0].bool()   # (L,)
+    ids = inputs["input_ids"][0]
 
-    out = embedding_model(input_ids=input_ids, attention_mask=attention_mask)
-    last_hidden = out.last_hidden_state  # (B,L,H)
+    keep = attn.clone()
+    if cls_id is not None:
+        keep &= (ids != cls_id)
+    if eos_id is not None:
+        keep &= (ids != eos_id)
 
-    valid = attention_mask.bool()
-    if SPECIAL_IDS_T is not None and SPECIAL_IDS_T.numel() > 0:
-        valid = valid & (~torch.isin(input_ids, SPECIAL_IDS_T))
+    hb = h[keep].detach().cpu().to(torch.float16).numpy()  # (Li, H)
+    return hb
 
-    # pooled
-    valid_f = valid.unsqueeze(-1).float()
-    summed = torch.sum(last_hidden * valid_f, dim=1)
-    denom = torch.clamp(valid_f.sum(dim=1), min=1e-9)
-    pooled = (summed / denom).detach().cpu().numpy().astype(np.float32)  # (B,H)
-
-    # unpooled lists
-    token_emb_list, mask_list, lengths = [], [], []
-    for b in range(last_hidden.size(0)):
-        hb = last_hidden[b, valid[b]]  # (Li,H)
-        hb = hb.detach().cpu().to(torch.float16).numpy()
-        Li = int(hb.shape[0])
-        token_emb_list.append(hb.tolist())          # list[list[float]]
-        mask_list.append([1] * Li)                  # list[int]
-        lengths.append(Li)
-
-    return pooled, token_emb_list, mask_list, lengths
-
-# Features for the unpooled dataset (nested lists)
-full_features = Features({
+H = 1280
+features = Features({
     "sequence": Value("string"),
     "label": Value("int64"),
-    "embedding": Sequence(Sequence(Value("float16"), length=H)),  # (Li,H)
+    "embedding": Sequence(Sequence(Value("float16"), length=H)),  # (Li, H) as nested lists
     "attention_mask": Sequence(Value("int8")),                    # (Li,)
     "length": Value("int64"),
 })
 
-# Features for pooled dataset (fixed H)
-pooled_features = Features({
-    "sequence": Value("string"),
-    "label": Value("int64"),
-    "embedding": Sequence(Value("float32"), length=H),            # (H,)
-})
+def make_generator(df):
+    for seq, lab in tqdm.tqdm(zip(df["sequence"].tolist(), df["label"].astype(int).tolist()), total=len(df)):
+        emb = embed_one(seq)  # (Li, H) float16
+        emb_list = emb.tolist()
+        li = len(emb_list)
+        yield {
+            "sequence": seq,
+            "label": int(lab),
+            "embedding": emb_list,
+            "attention_mask": [1] * li,
+            "length": li,
+        }
 
-def load_df(csv_path):
-    df = pd.read_csv(csv_path).dropna(subset=[SMILES_COL, LABEL_COL]).reset_index(drop=True)
-    df["sequence"] = df[SMILES_COL].astype(str)
-    labels = pd.to_numeric(df[LABEL_COL], errors="coerce")
-    df = df.loc[~labels.isna()].reset_index(drop=True)
-    df["label"] = labels.loc[~labels.isna()].astype(int).values
-    return df[["sequence", "label"]]
-
-def make_full_generator(df):
-    seqs = df["sequence"].tolist()
-    labs = df["label"].tolist()
-
-    for i in tqdm(range(0, len(seqs), BATCH_SIZE), desc="Embedding batches"):
-        batch_seqs = seqs[i:i+BATCH_SIZE]
-        batch_labs = labs[i:i+BATCH_SIZE]
-
-        _, token_emb_list, mask_list, lengths = embed_batch_return_both(batch_seqs)
-
-        for s, y, emb, m, L in zip(batch_seqs, batch_labs, token_emb_list, mask_list, lengths):
-            yield {
-                "sequence": s,
-                "label": int(y),
-                "embedding": emb,
-                "attention_mask": m,
-                "length": int(L),
-            }
-
-def make_pooled_generator(df):
-    seqs = df["sequence"].tolist()
-    labs = df["label"].tolist()
-
-    for i in tqdm(range(0, len(seqs), BATCH_SIZE), desc="Embedding batches (pooled)"):
-        batch_seqs = seqs[i:i+BATCH_SIZE]
-        batch_labs = labs[i:i+BATCH_SIZE]
-
-        pooled, _, _, _ = embed_batch_return_both(batch_seqs)
-
-        for j, (s, y) in enumerate(zip(batch_seqs, batch_labs)):
-            yield {
-                "sequence": s,
-                "label": int(y),
-                "embedding": pooled[j].tolist(),  # (H,)
-            }
-
-def build_split(df, out_dir, which="full"):
-    os.makedirs(out_dir, exist_ok=True)
-    if which == "full":
-        ds = Dataset.from_generator(
-            make_full_generator,
-            gen_kwargs={"df": df},
-            features=full_features
-        )
-    else:
-        ds = Dataset.from_generator(
-            make_pooled_generator,
-            gen_kwargs={"df": df},
-            features=pooled_features
-        )
-    ds.save_to_disk(out_dir)
+def build_and_save_split(df, out_dir):
+    ds = Dataset.from_generator(make_generator, gen_kwargs={"df": df}, features=features)
+    # small batches when writing prevents the 2GB offset overflow
+    ds.save_to_disk(out_dir, max_shard_size="1GB")
     return ds
 
-train_df = load_df(TRAIN_CSV)
-val_df   = load_df(VAL_CSV)
+meta = pd.read_csv(meta_path)
+train_df = meta[meta["split"] == "train"].reset_index(drop=True)
+val_df   = meta[meta["split"] == "val"].reset_index(drop=True)
 
-# pooled
-train_pooled = build_split(train_df, os.path.join(OUT_POOLED, "train"), which="pooled")
-val_pooled   = build_split(val_df,   os.path.join(OUT_POOLED, "val"),   which="pooled")
-ds_pooled = DatasetDict({"train": train_pooled, "val": val_pooled})
-ds_pooled.save_to_disk(OUT_POOLED)
+train_dir = os.path.join(save_path, "train")
+val_dir   = os.path.join(save_path, "val")
+os.makedirs(save_path, exist_ok=True)
 
-print(ds_pooled)
+train_ds = build_and_save_split(train_df, train_dir)
+val_ds   = build_and_save_split(val_df, val_dir)
 
-
-# unpooled
-train_full = build_split(train_df, os.path.join(OUT_FULL, "train"), which="full")
-val_full   = build_split(val_df,   os.path.join(OUT_FULL, "val"),   which="full")
-ds_full = DatasetDict({"train": train_full, "val": val_full})
-ds_full.save_to_disk(OUT_FULL)
-
-print(ds_full)
+ds_dict = DatasetDict({"train": train_ds, "val": val_ds})
+ds_dict.save_to_disk(save_path)
+print(ds_dict)

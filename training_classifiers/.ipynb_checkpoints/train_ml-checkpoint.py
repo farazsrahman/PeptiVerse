@@ -33,7 +33,7 @@ def to_gpu(X: np.ndarray):
 def to_cpu(x):
     if isinstance(x, cp.ndarray):
         return cp.asnumpy(x)
-    return np.asarray(x
+    return np.asarray(x)
                      
 @dataclass
 class SplitData:
