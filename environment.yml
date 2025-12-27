@@ -1,0 +1,10 @@
+name: metal
+channels:
+  - conda-forge
+  - omnia
+  - defaults
+dependencies:
+  - python=3.10
+  - conda-forge::ripgrep
+  - git-lfs
+prefix: /vast/projects/pranam/lab/yz927/envs/metal
