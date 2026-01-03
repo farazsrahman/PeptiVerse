@@ -2,9 +2,12 @@
 license: cc-by-nc-nd-4.0
 ---
 
+
+![Untitled design (3)](https://cdn-uploads.huggingface.co/production/uploads/64cd5b3f0494187a9e8b7c69/bpOe1xggl9lw90JMi3VsC.png)
+
 This repo contains important large files for [PeptiVerse](https://huggingface.co/spaces/ChatterjeeLab/PeptiVerse), an interactive app for peptide property prediction. 
 
-- `embeddings` folder contains processed huggingface datasets with peptideCLM embeddings. The `.csv` is the pre-processed data.
+- `embeddings` folder contains processed huggingface datasets with PeptideCLM embeddings. The `.csv` is the pre-processed data.
 - `metrics` folder contains the model performance on the validation data
 - `models` host all trained model weights
 - `training_data` host all **raw data** to train the classifiers
