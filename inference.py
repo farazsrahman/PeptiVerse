@@ -48,15 +48,17 @@ def normalize_property_key(name: str) -> str:
     n = name.strip().lower()
     n = re.sub(r"\s*\(.*?\)\s*", "", n)
     n = n.replace("-", "_").replace(" ", "_")
+
     if "permeability" in n and "pampa" not in n and "caco" not in n:
         return "permeability_penetrance"
     if n == "binding_affinity":
         return "binding_affinity"
-    if n == "halflife":
-        return "half_life"
+    if n in {"halflife", "half_life"}:
+        return "halflife"
     if n == "non_fouling":
         return "nf"
     return n
+
 
 def read_best_manifest_csv(path: str | Path) -> Dict[str, BestRow]:
     """
@@ -111,7 +113,8 @@ MODEL_ALIAS = {
     "XGB": "xgb",
     "XGB_REG": "xgb_reg", 
     "POOLED": "pooled", 
-    "UNPOOLED": "unpooled"
+    "UNPOOLED": "unpooled",
+    "TRANSFORMER_WT_LOG": "transformer_wt_log",
 }
 def canon_model(label: Optional[str]) -> Optional[str]:
     if label is None:
@@ -235,8 +238,25 @@ def build_torch_model_from_ckpt(model_name: str, ckpt: dict, device: torch.devic
         model = CNNHead(in_ch=in_dim, c=int(params["channels"]), k=int(params["kernel"]),
                         layers=int(params["layers"]), dropout=dropout)
     elif model_name == "transformer":
-        model = TransformerHead(in_dim=in_dim, d_model=int(params["d_model"]), nhead=int(params["nhead"]),
-                                layers=int(params["layers"]), ff=int(params["ff"]), dropout=dropout)
+        d_model = (
+            params.get("d_model")
+            or params.get("hidden")
+            or params.get("hidden_dim")
+        )
+        if d_model is None:
+            raise KeyError(
+                f"Transformer checkpoint missing d_model/hidden. "
+                f"Available keys: {list(params.keys())}"
+            )
+
+        model = TransformerHead(
+            in_dim=in_dim,
+            d_model=int(d_model),
+            nhead=int(params["nhead"]),
+            layers=int(params["layers"]),
+            ff=int(params.get("ff", 4 * int(d_model))),
+            dropout=dropout
+        )
     else:
         raise ValueError(f"Unknown NN model_name={model_name}")
 
@@ -648,13 +668,21 @@ class PeptiVersePredictor:
         self._load_all_best_models()
 
     def _resolve_dir(self, prop_key: str, model_name: str, mode: str) -> Path:
-        """
-        Usual layout: training_classifiers/<prop>/<model>_<mode>/
-        Fallbacks:
-          - training_classifiers/<prop>/<model>/
-          - training_classifiers/<prop>/<model>_wt
-        """
-        base = self.training_root / prop_key
+        # map halflife -> half_life folder on disk (common layout)
+        disk_prop = "half_life" if prop_key == "halflife" else prop_key
+        base = self.training_root / disk_prop
+
+        # special handling for halflife xgb_wt_log / xgb_smiles
+        if prop_key == "halflife" and model_name in {"xgb_wt_log", "xgb_smiles"}:
+            d = base / model_name
+            if d.exists():
+                return d
+
+        if prop_key == "halflife" and model_name == "xgb":
+            d = base / ("xgb_wt_log" if mode == "wt" else "xgb_smiles")
+            if d.exists():
+                return d
+
         candidates = [
             base / f"{model_name}_{mode}",
             base / model_name,
@@ -667,7 +695,11 @@ class PeptiVersePredictor:
         for d in candidates:
             if d.exists():
                 return d
-        raise FileNotFoundError(f"Cannot find model directory for {prop_key} {model_name} {mode}. Tried: {candidates}")
+
+        raise FileNotFoundError(
+            f"Cannot find model directory for {prop_key} {model_name} {mode}. Tried: {candidates}"
+        )
+
 
     def _load_all_best_models(self):
         for prop_key, row in self.manifest.items():
@@ -705,15 +737,24 @@ class PeptiVersePredictor:
                     self.models[(prop_key, mode)] = obj
                 else:
                     # rebuild NN architecture
-                    self.models[(prop_key, mode)] = build_torch_model_from_ckpt(m, obj, self.device)
+                    arch = m
+                    if arch.startswith("transformer"):
+                        arch = "transformer"
+                    elif arch.startswith("mlp"):
+                        arch = "mlp"
+                    elif arch.startswith("cnn"):
+                        arch = "cnn"
+
+                    self.models[(prop_key, mode)] = build_torch_model_from_ckpt(arch, obj, self.device)
 
                 self.meta[(prop_key, mode)] = {
-                    "task_type": row.task_type,
-                    "threshold": thr,
-                    "artifact": str(art),
-                    "model_name": m,
-                    "kind": kind,
-                }
+                        "task_type": row.task_type,
+                        "threshold": thr,
+                        "artifact": str(art),
+                        "model_name": m, 
+                        "kind": kind,
+                    }
+
 
     def _get_features_for_model(self, prop_key: str, mode: str, input_str: str):
         """
@@ -769,6 +810,14 @@ class PeptiVersePredictor:
             X, M = self._get_features_for_model(prop_key, mode, input_str)
             with torch.no_grad():
                 y = model(X, M).squeeze().float().cpu().item()
+            # invert log1p(hours) ONLY for WT half-life log models
+            model_name = meta.get("model_name", "")
+            if (
+                prop_key == "halflife"
+                and mode == "wt"
+                and model_name in {"xgb_wt_log", "transformer_wt_log"}
+            ):
+                y = float(np.expm1(y))
             if task_type == "classifier":
                 prob = float(1.0 / (1.0 + np.exp(-y)))  # sigmoid(logit)
                 out = {"property": prop_key, "mode": mode, "score": prob}
@@ -779,15 +828,22 @@ class PeptiVersePredictor:
             else:
                 return {"property": prop_key, "mode": mode, "score": float(y)}
 
-        # xgb path
         if kind == "xgb":
-            feats = self._get_features_for_model(prop_key, mode, input_str)  # (1,H)
+            feats = self._get_features_for_model(prop_key, mode, input_str)
             dmat = xgb.DMatrix(feats)
             pred = float(model.predict(dmat)[0])
+
+            # invert log1p(hours) ONLY for WT half-life log models
+            model_name = meta.get("model_name", "")
+            if (
+                prop_key == "halflife"
+                and mode == "wt"
+                and model_name in {"xgb_wt_log", "transformer_wt_log"}
+            ):
+                pred = float(np.expm1(pred))
+
             out = {"property": prop_key, "mode": mode, "score": pred}
-            if task_type == "classifier" and thr is not None:
-                out["label"] = int(pred >= float(thr))
-                out["threshold"] = float(thr)
+
             return out
 
         # joblib path (svm/enet/svr)
@@ -850,7 +906,7 @@ class PeptiVersePredictor:
                 cls_logit = int(torch.argmax(logits, dim=-1).cpu().item())
                 cls_thr = affinity_to_class(affinity)
 
-        names = {0: "High (≥9)", 1: "Moderate (7–9)", 2: "Low (<7)"}
+        names = {0: "High (≥9)", 1: "Moderate (7-9)", 2: "Low (<7)"}
         return {
             "property": "binding_affinity",
             "mode": mode,
@@ -861,14 +917,10 @@ class PeptiVersePredictor:
         }
 
 
-# -----------------------------
-# Minimal usage
-# -----------------------------
 if __name__ == "__main__":
-    # Example:
     predictor = PeptiVersePredictor(
        manifest_path="best_models.txt",
-       classifier_weight_root="/vast/projects/pranam/lab/yz927/projects/Classifier_Weight"
+       classifier_weight_root="./Classifier_Weight"
      )
     print(predictor.predict_property("hemolysis", "wt", "GIGAVLKVLTTGLPALISWIKRKRQQ"))
     print(predictor.predict_binding_affinity("wt", target_seq="...", binder_str="..."))
@@ -879,8 +931,8 @@ if __name__ == "__main__":
     
     wt = WTEmbedder(device)
     sm = SMILESEmbedder(device,
-        vocab_path="/home/enol/PeptideGym/Data_split/tokenizer/new_vocab.txt",
-        splits_path="/home/enol/PeptideGym/Data_split/tokenizer/new_splits.txt"
+        vocab_path="./tokeizner/new_vocab.txt",
+        splits_path="./tokenizer/new_splits.txt"
     )
     
     p = wt.pooled("GIGAVLKVLTTGLPALISWIKRKRQQ")        # (1,1280)

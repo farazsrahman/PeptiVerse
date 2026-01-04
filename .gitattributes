@@ -85,9 +85,16 @@ metrics/solubility/train_classification_plot.png filter=lfs diff=lfs merge=lfs -
 metrics filter=lfs diff=lfs merge=lfs -text
 models filter=lfs diff=lfs merge=lfs -text
 training_data filter=lfs diff=lfs merge=lfs -text
-README.md filter=lfs diff=lfs merge=lfs -text
 embeddings filter=lfs diff=lfs merge=lfs -text
 models/binding_affinity_for_smiles.pt filter=lfs diff=lfs merge=lfs -text
 *.csv filter=lfs diff=lfs merge=lfs -text
+training_classifiers/half_life/xgb_wt_log/best_model.json filter=lfs diff=lfs merge=lfs -text
+training_classifiers/half_life/xgb_wt_raw/best_model.json filter=lfs diff=lfs merge=lfs -text
+training_data_cleaned/toxicity/*.arrow filter=lfs diff=lfs merge=lfs -text
+training_data_cleaned/toxicity/tox_smiles_with_embeddings/*.arrow filter=lfs diff=lfs merge=lfs -text
+training_data_cleaned/toxicity/tox_smiles_with_embeddings/train/data-00000-of-00001.arrow filter=lfs diff=lfs merge=lfs -text
+training_data_cleaned/toxicity/tox_smiles_with_embeddings_unpooled/train/data-00000-of-00005.arrow filter=lfs diff=lfs merge=lfs -text
+training_data_cleaned/toxicity/tox_smiles_with_embeddings_unpooled/val/*.arrow filter=lfs diff=lfs merge=lfs -text
+training_data_cleaned/toxicity/tox_smiles_with_embeddings/val/data-00000-of-00001.arrow filter=lfs diff=lfs merge=lfs -text
 *.zip !text !filter !merge !diff
 *.tar.gz !text !filter !merge !diff
