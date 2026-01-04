@@ -452,4 +452,4 @@ If you find this repository helpful for your publications, please consider citin
 	journal = {bioRxiv}
 }
 ```
-To use this repository, you agree to abide by the MIT License.
+To use this repository, you agree to abide by the CC-BY-NC-ND-4.0 license.
