@@ -96,5 +96,6 @@ training_data_cleaned/toxicity/tox_smiles_with_embeddings/train/data-00000-of-00
 training_data_cleaned/toxicity/tox_smiles_with_embeddings_unpooled/train/data-00000-of-00005.arrow filter=lfs diff=lfs merge=lfs -text
 training_data_cleaned/toxicity/tox_smiles_with_embeddings_unpooled/val/*.arrow filter=lfs diff=lfs merge=lfs -text
 training_data_cleaned/toxicity/tox_smiles_with_embeddings/val/data-00000-of-00001.arrow filter=lfs diff=lfs merge=lfs -text
+peptiverse-cover.png filter=lfs diff=lfs merge=lfs -text
 *.zip !text !filter !merge !diff
 *.tar.gz !text !filter !merge !diff
