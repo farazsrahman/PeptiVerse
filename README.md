@@ -10,21 +10,21 @@ This is the repository for [PeptiVerse: A Unified Platform for Therapeutic Pepti
 
 ## Table of Contents
 
-- [Quick start](#quick-start-)
-- [Installation](#installation-)
-- [Repository Structure](#repository-structure-)
-- [Training data collection](#training-data-collection-)
-- [Best model list](#best-model-list-)
+- [Quick start](#quick-start)
+- [Installation](#installation)
+- [Repository Structure](#repository-structure)
+- [Training data collection](#training-data-collection)
+- [Best model list](#best-model-list)
    - [Full model set (cuML-enabled)](#full-model-set-gpu-enabled)
    - [Minimal deployable model set (no cuML)](#minimal-deployable-set)
-- [Usage](#usage-)
+- [Usage](#usage)
    - [Local Application Hosting](#local-application-hosting)
    - [Dataset integration](#dataset-integration)
    - [Quick inference by property per model](#Quick-inference-by-property-per-model)
-- [Property Interpretations](#property-interpretations-)
-- [Model Architecture](#model-architecture-)
-- [Troubleshooting](#troubleshooting-)
-- [Citation](#citation-)
+- [Property Interpretations](#property-interpretations)
+- [Model Architecture](#model-architecture)
+- [Troubleshooting](#troubleshooting)
+- [Citation](#citation)
 
 ## Quick Start
 
