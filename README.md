@@ -1,5 +1,5 @@
 ---
-license: cc-by-nc-nd-4.0
+license: apache-2.0
 ---
 
 ![Overview of PeptiVerse](peptiverse-cover.png)
@@ -452,4 +452,4 @@ If you find this repository helpful for your publications, please consider citin
 	journal = {bioRxiv}
 }
 ```
-To use this repository, you agree to abide by the CC-BY-NC-ND-4.0 license.
+To use this repository, you agree to abide by the Apache 2.0 license.
