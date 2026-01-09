@@ -435,8 +435,8 @@ huggingface-cli download ChatterjeeLab/PeptiVerse \
     --local-dir . \
     --local-dir-use-symlinks False
 ```
-### TODOs
-Bug loading transformer half-life model now, will fix soon.
+### Trouble installing cuML
+For error related to cuda library, reinstall the `torch` after installing `cuML`.
 
 ## Citation
 
