@@ -29,8 +29,25 @@ This is the repository for [PeptiVerse: A Unified Platform for Therapeutic Pepti
 ## Quick Start
 - Light-weighted start (basic models, no cuML, read below for details)
 ```bash
-# Ignore all LFS files
-GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/ChatterjeeLab/PeptiVerse
+# Ignore all LFS files, you will see an empty folder first
+git clone --no-checkout https://huggingface.co/ChatterjeeLab/PeptiVerse
+cd PeptiVerse
+
+# Enable sparse checkout
+git sparse-checkout init --cone
+
+# Choose only selective items to download
+git sparse-checkout set \
+  inference.py \
+  download_light.py \
+  best_models.txt \
+  basic_models.txt \
+  requirements.txt \
+  tokenizer \
+  README.md
+
+# Now checkout
+GIT_LFS_SKIP_SMUDGE=1 git checkout
 
 # Install basic pkgs
 pip install -r requirements.txt
