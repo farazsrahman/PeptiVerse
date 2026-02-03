@@ -965,7 +965,7 @@ class PeptiVersePredictor:
 
 if __name__ == "__main__":
     predictor = PeptiVersePredictor(
-       manifest_path="best_models.txt",
+       manifest_path="basic_models.txt",
        classifier_weight_root="./"
      )
     print(predictor.predict_property("hemolysis", "wt", "GIGAVLKVLTTGLPALISWIKRKRQQ"))

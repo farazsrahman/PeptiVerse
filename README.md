@@ -27,7 +27,21 @@ This is the repository for [PeptiVerse: A Unified Platform for Therapeutic Pepti
 - [Citation](#citation)
 
 ## Quick Start
+- Light-weighted start (basic models, no cuML, read below for details)
+```bash
+# Ignore all LFS files
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/ChatterjeeLab/PeptiVerse
 
+# Install basic pkgs
+pip install -r requirements.txt
+
+# Download basic model weights according to the basic_models.txt. Adjust which config you wanted as needed.
+python download_light.py
+
+# Test in inference
+python inference.py
+```
+- Full model clone (will clone all model weights)
 ```bash
 # Clone repository
 git clone https://huggingface.co/ChatterjeeLab/PeptiVerse
