@@ -1,0 +1,7 @@
+{
+  "model": "transformer",
+  "seed": 42,
+  "val_f1": 0.901532,
+  "val_auc": 0.950282,
+  "val_thr": 0.434824
+}

@@ -1,0 +1,8 @@
+{
+  "model": "transformer",
+  "seed": 0,
+  "spearman_rho": 0.784658,
+  "rmse": 1.321477,
+  "mae": 0.764763,
+  "r2": 0.215051
+}
