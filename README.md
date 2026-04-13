@@ -518,16 +518,22 @@ print(predictor.predict_property("nf",    "smiles",     smiles, uncertainty=True
 You can also find the same description in the paper or in the PeptiVerse app `Documentation` tab.
 
 ---
+
 ### 🩸 Hemolysis Prediction<br>
 50% of read blood cells being lysed at x ug/ml concetration (HC50). If HC50 < 100uM, considered as hemolytic, otherwise non-hemolytic, resulting in a binary 0/1 dataset. The predicted probability should therefore be interpreted as a risk indicator, not an exact concentration estimate.<br>
+
 **Output interpretation:**<br>
+
 - Score close to 1.0 = high probability of red blood cell membrane disruption
 - Score close to 0.0 = non-hemolytic
+
 ---
 
 ### 💧 Solubility Prediction<br>
 Outputs a probability (0–1) that a peptide remains soluble in aqueous conditions.<br>
+
 **Output interpretation:**<br>
+
 - Score close to 1.0 = highly soluble
 - Score close to 0.0 = poorly soluble
 
@@ -535,16 +541,22 @@ Outputs a probability (0–1) that a peptide remains soluble in aqueous conditio
 
 ### 👯 Non-Fouling Prediction<br>
 Higher scores indicate stronger non-fouling behavior, desirable for circulation and surface-exposed applications.<br>
+
 **Output interpretation:**<br>
+
 - Score close to 1.0 = non-fouling
 - Score close to 0.0 = fouling
+  
 ---
 
 ### 🪣 Permeability Prediction<br>
 Predicts membrane permeability on a log P scale.<br>
+
 **Output interpretation:**<br>
+
 - Higher values = more permeable (>-6.0)
 - For penetrance predictions, it is a classification prediction, so within the [0, 1] range, closer to 1 indicates more permeable.
+
 ---
 
 ### ⏱️ Half-Life Prediction<br>
@@ -562,6 +574,7 @@ Predicts membrane permeability on a log P scale.<br>
 Predicts peptide-protein binding affinity. Requires both peptide and target protein sequence.<br>
 
 **Interpretation:**<br>
+
     - Scores ≥ 9 correspond to tight binders (K ≤ 10⁻⁹ M, nanomolar to picomolar range)<br>
     - Scores between 7 and 9 correspond to medium binders (10⁻⁷–10⁻⁹ M, nanomolar to micromolar range)<br>
     - Scores < 7 correspond to weak binders (K ≥ 10⁻⁶ M, micromolar and weaker)<br>
@@ -577,6 +590,7 @@ Binary predictive entropy of the output probability $\bar{p}$:<br>
 $$\mathcal{H} = -\bar{p}\log\bar{p} - (1 - \bar{p})\log(1 - \bar{p})$$<br>
  
 - For **DNN classifiers**: $\bar{p}$ is the mean probability across 5 independently seeded models (deep ensemble). High entropy reflects both epistemic uncertainty (seed disagreement) and aleatoric uncertainty (collectively diffuse predictions).<br>
+
 - For **XGBoost / SVM / ElasticNet classifiers**: $\bar{p}$ is the single model's output probability (or sigmoid of decision function for ElasticNet). Entropy reflects output confidence of a single model only.<br>
  
 | Range | Interpretation |
