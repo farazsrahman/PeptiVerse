@@ -361,6 +361,11 @@ def _mapie_uncertainty(mapie_bundle: dict, score: float,
     if mapie_bundle.get("adaptive") and "sigma_model" in mapie_bundle:
         q = float(mapie_bundle["quantile"])
         if embedding is not None:
+            # Adaptive interval: y_hat ± q * sigma_hat(x).
+            # Equivalent to MAPIE's get_estimation_distribution():
+            #   y_pred + conformity_scores * r_pred
+            # where conformity_scores=q and r_pred=sigma_hat(x).
+            # (ResidualNormalisedScore, Cordier et al. 2023)
             sigma_model = mapie_bundle["sigma_model"]
             sigma = float(sigma_model.predict(xgb.DMatrix(embedding.reshape(1, -1)))[0])
             sigma = max(sigma, 1e-6)

@@ -15,8 +15,9 @@ from inference import (
 # -----------------------------
 # Config
 # -----------------------------
+root = Path(__file__).resolve().parent  # current script folder
 MODEL_REPO = "ChatterjeeLab/PeptiVerse"  
-DEFAULT_ASSETS_DIR = Path("./")   # where downloaded models live
+DEFAULT_ASSETS_DIR = Path(root)   # where downloaded models live
 DEFAULT_MANIFEST = Path("./basic_models.txt")
 
 BANNED_MODELS = {"svm", "enet", "svm_gpu", "enet_gpu"}
