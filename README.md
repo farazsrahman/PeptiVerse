@@ -518,14 +518,14 @@ print(predictor.predict_property("nf",    "smiles",     smiles, uncertainty=True
 You can also find the same description in the paper or in the PeptiVerse app `Documentation` tab.
 
 ---
-### 🩸 Hemolysis Prediction
+#### 🩸 Hemolysis Prediction
 50% of read blood cells being lysed at x ug/ml concetration (HC50). If HC50 < 100uM, considered as hemolytic, otherwise non-hemolytic, resulting in a binary 0/1 dataset. The predicted probability should therefore be interpreted as a risk indicator, not an exact concentration estimate.
 **Output interpretation:**
 - Score close to 1.0 = high probability of red blood cell membrane disruption
 - Score close to 0.0 = non-hemolytic
 ---
 
-### 💧 Solubility Prediction
+#### 💧 Solubility Prediction
 Outputs a probability (0–1) that a peptide remains soluble in aqueous conditions.
 **Output interpretation:**
 - Score close to 1.0 = highly soluble
@@ -533,31 +533,31 @@ Outputs a probability (0–1) that a peptide remains soluble in aqueous conditio
 
 ---
 
-### 👯 Non-Fouling Prediction
+#### 👯 Non-Fouling Prediction
 Higher scores indicate stronger non-fouling behavior, desirable for circulation and surface-exposed applications.
 **Output interpretation:**
 - Score close to 1.0 = non-fouling
 - Score close to 0.0 = fouling
 ---
 
-### 🪣 Permeability Prediction
+#### 🪣 Permeability Prediction
 Predicts membrane permeability on a log P scale.
 **Output interpretation:**
 - Higher values = more permeable (>-6.0)
 - For penetrance predictions, it is a classification prediction, so within the [0, 1] range, closer to 1 indicates more permeable.
 ---
 
-### ⏱️ Half-Life Prediction
+#### ⏱️ Half-Life Prediction
 **Interpretation:** Predicted values reflect relative peptide stability for the unit in hours. Higher scores indicate longer persistence in serum, while lower scores suggest faster degradation.
 
 ---
 
-### ☠️ Toxicity Prediction
+#### ☠️ Toxicity Prediction
 **Interpretation:** Outputs a probability (0–1) that a peptide exhibits toxic effects. Higher scores indicate increased toxicity risk.
 
 ---
 
-### 🔗 Binding Affinity Prediction
+#### 🔗 Binding Affinity Prediction
 
 Predicts peptide-protein binding affinity. Requires both peptide and target protein sequence.
 
