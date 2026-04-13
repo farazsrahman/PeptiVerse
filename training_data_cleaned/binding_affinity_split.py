@@ -1,62 +1,77 @@
-import os
 import math
-from pathlib import Path
 import sys
 from contextlib import contextmanager
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import torch
+from datasets import Dataset, DatasetDict
 from tqdm import tqdm
+from transformers import AutoModel, AutoModelForMaskedLM, AutoTokenizer, EsmModel
+
+# ======================
+# CONFIG
+# ======================
+
+ROOT = Path("<>") # CHANGE HERE
+PROJ_ROOT   = ROOT / "PeptiVerse"
+
+CSV_PATH = PROJ_ROOT / "training_data" / "c-binding.csv"
+
+OUT_ROOT = PROJ_ROOT / "training_data_cleaned" / "binding_affinity"
+
+# ESM2 - target encoder (shared across all branches)
+ESM_MODEL   = "facebook/esm2_t33_650M_UR50D"
+ESM_MAX_LEN = 1022
+ESM_BATCH   = 32
+
+# PeptideCLM - SMILES binder encoder
+sys.path.append(str(PROJ_ROOT))
 from tokenizer.my_tokenizers import SMILES_SPE_Tokenizer
-from datasets import Dataset, DatasetDict, Features, Value, Sequence as HFSequence
-from transformers import AutoTokenizer, EsmModel, AutoModelForMaskedLM
-from lightning.pytorch import seed_everything
-seed_everything(1986)
 
-CSV_PATH = Path("./Classifier_Weight/training_data_cleaned/binding_affinity/c-binding_with_openfold_scores.csv")
+PEPTIDECLM_MODEL   = "aaronfeller/PeptideCLM-23M-all"
+TOKENIZER_VOCAB    = str(PROJ_ROOT / "tokenizer" / "new_vocab.txt")
+TOKENIZER_SPLITS   = str(PROJ_ROOT / "tokenizer" / "new_splits.txt")
+PEPTIDECLM_MAX_LEN = 768
+PEPTIDECLM_BATCH   = 128
 
-OUT_ROOT = Path(
-    "./Classifier_Weight/training_data_cleaned/binding_affinity"
-)
+# ChemBERTa - SMILES binder encoder
+CHEMBERTA_MODEL   = "DeepChem/ChemBERTa-77M-MLM"
+CHEMBERTA_MAX_LEN = 512
+CHEMBERTA_BATCH   = 128
 
-# WT embedding model
-WT_MODEL_NAME = "facebook/esm2_t33_650M_UR50D"
-WT_MAX_LEN = 1022
-WT_BATCH = 32
+# Which SMILES binder models to run
+RUN_PEPTIDECLM = True
+RUN_CHEMBERTA  = True
 
-# SMILES embedding model + tokenizer
-SMI_MODEL_NAME = "aaronfeller/PeptideCLM-23M-all"
-TOKENIZER_VOCAB = "./Classifier_Weight/tokenizer/new_vocab.txt"
-TOKENIZER_SPLITS = "./Classifier_Weight/tokenizer/new_splits.txt"
-SMI_MAX_LEN = 768
-SMI_BATCH = 128
-
-# Split config
-TRAIN_FRAC = 0.80
-RANDOM_SEED = 1986
-AFFINITY_Q_BINS = 30
-
-COL_SEQ1 = "seq1"
-COL_SEQ2 = "seq2"
-COL_AFF = "affinity"
-COL_F2S = "Fasta2SMILES"
-COL_REACT = "REACT_SMILES"
-COL_WT_IPTM = "wt_iptm_score"
+# CSV column names
+COL_SEQ1     = "seq1"
+COL_SEQ2     = "seq2"
+COL_AFF      = "affinity"
+COL_F2S      = "Fasta2SMILES"
+COL_REACT    = "REACT_SMILES"
+COL_MERGE    = "Merge_SMILES"
+COL_WT_IPTM  = "wt_iptm_score"
 COL_SMI_IPTM = "smiles_iptm_score"
 
-# Device
+# Split config
+TRAIN_FRAC       = 0.80
+RANDOM_SEED      = 1986
+AFFINITY_Q_BINS  = 30
+
+# Logging
+QUIET    = True
+USE_TQDM = False
+
 DEVICE = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
 
-QUIET = True       
-USE_TQDM = False  
-LOG_FILE = None   
+# ======================
+# Logging / progress
+# ======================
 
 def log(msg: str):
-    if LOG_FILE is not None:
-        Path(LOG_FILE).parent.mkdir(parents=True, exist_ok=True)
-        with open(LOG_FILE, "a") as f:
-            f.write(msg.rstrip() + "\n")
     if not QUIET:
         print(msg)
 
@@ -70,14 +85,22 @@ def section(title: str):
     log(f"=== done: {title} ===")
 
 
-# -------------------------
-# Helpers
-# -------------------------
+# ======================
+# Data Handling
+# ======================
+
 def has_uaa(seq: str) -> bool:
     return "X" in str(seq).upper()
 
+def pick_smiles(row) -> str | None:
+    """Column Priority: Fasta2SMILES > REACT_SMILES > Merge_SMILES."""
+    for col in [COL_F2S, COL_REACT, COL_MERGE]:
+        val = row.get(col, None)
+        if val is not None and str(val).strip() not in ("", "nan", "None"):
+            return str(val).strip()
+    return None
+
 def affinity_to_class(a: float) -> str:
-    # High: >= 9 ; Moderate: [7, 9) ; Low: < 7
     if a >= 9.0:
         return "High"
     elif a >= 7.0:
@@ -87,10 +110,8 @@ def affinity_to_class(a: float) -> str:
 
 def make_distribution_matched_split(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
-
     df[COL_AFF] = pd.to_numeric(df[COL_AFF], errors="coerce")
     df = df.dropna(subset=[COL_AFF]).reset_index(drop=True)
-
     df["affinity_class"] = df[COL_AFF].apply(affinity_to_class)
 
     try:
@@ -101,716 +122,445 @@ def make_distribution_matched_split(df: pd.DataFrame) -> pd.DataFrame:
         strat_col = "aff_bin"
 
     rng = np.random.RandomState(RANDOM_SEED)
-
     df["split"] = None
     for _, g in df.groupby(strat_col, observed=True):
         idx = g.index.to_numpy()
         rng.shuffle(idx)
         n_train = int(math.floor(len(idx) * TRAIN_FRAC))
         df.loc[idx[:n_train], "split"] = "train"
-        df.loc[idx[n_train:], "split"] = "val"
-
+        df.loc[idx[n_train:],  "split"] = "val"
     df["split"] = df["split"].fillna("train")
     return df
 
-def _summ(x):
-    x = np.asarray(x, dtype=float)
-    x = x[~np.isnan(x)]
-    if len(x) == 0:
-        return {"n": 0, "mean": np.nan, "std": np.nan, "p50": np.nan, "p95": np.nan}
-    return {
-        "n": int(len(x)),
-        "mean": float(np.mean(x)),
-        "std": float(np.std(x)),
-        "p50": float(np.quantile(x, 0.50)),
-        "p95": float(np.quantile(x, 0.95)),
-    }
-
-def _len_stats(seqs):
-    lens = np.asarray([len(str(s)) for s in seqs], dtype=float)
-    if len(lens) == 0:
-        return {"n": 0, "mean": np.nan, "std": np.nan, "p50": np.nan, "p95": np.nan}
-    return {
-        "n": int(len(lens)),
-        "mean": float(lens.mean()),
-        "std": float(lens.std()),
-        "p50": float(np.quantile(lens, 0.50)),
-        "p95": float(np.quantile(lens, 0.95)),
-    }
-
-def verify_split_before_embedding(
-    df2: pd.DataFrame,
-    affinity_col: str,
-    split_col: str,
-    seq_col: str,
-    iptm_col: str,
-    aff_class_col: str = "affinity_class",
-    aff_bins: int = 30,
-    save_report_prefix: str | None = None,
-    verbose: bool = False,
-):
-    df2 = df2.copy()
-    df2[affinity_col] = pd.to_numeric(df2[affinity_col], errors="coerce")
-    df2[iptm_col] = pd.to_numeric(df2[iptm_col], errors="coerce")
-
-    assert split_col in df2.columns, f"Missing split col: {split_col}"
-    assert set(df2[split_col].dropna().unique()).issubset({"train", "val"}), f"Unexpected split values: {df2[split_col].unique()}"
-    assert df2[affinity_col].notna().any(), "No valid affinity values after coercion."
-
-    try:
-        df2["_aff_bin_dbg"] = pd.qcut(df2[affinity_col], q=aff_bins, duplicates="drop")
-    except Exception:
-        df2["_aff_bin_dbg"] = df2[aff_class_col].astype(str)
-
-    tr = df2[df2[split_col] == "train"].reset_index(drop=True)
-    va = df2[df2[split_col] == "val"].reset_index(drop=True)
-
-    tr_aff = _summ(tr[affinity_col].to_numpy())
-    va_aff = _summ(va[affinity_col].to_numpy())
-    tr_len = _len_stats(tr[seq_col].tolist())
-    va_len = _len_stats(va[seq_col].tolist())
-
-    # bin drift
-    bin_ct = (
-        df2.groupby([split_col, "_aff_bin_dbg"])
-           .size()
-           .groupby(level=0)
-           .apply(lambda s: s / s.sum())
-    )
-    tr_bins = bin_ct.loc["train"]
-    va_bins = bin_ct.loc["val"]
-    all_bins = tr_bins.index.union(va_bins.index)
-    tr_bins = tr_bins.reindex(all_bins, fill_value=0.0)
-    va_bins = va_bins.reindex(all_bins, fill_value=0.0)
-    max_bin_diff = float(np.max(np.abs(tr_bins.values - va_bins.values)))
-
-    msg = (
-        f"[split-check] rows={len(df2)} train={len(tr)} val={len(va)} | "
-        f"aff(mean±std) train={tr_aff['mean']:.3f}±{tr_aff['std']:.3f} val={va_aff['mean']:.3f}±{va_aff['std']:.3f} | "
-        f"len(p50/p95) train={tr_len['p50']:.1f}/{tr_len['p95']:.1f} val={va_len['p50']:.1f}/{va_len['p95']:.1f} | "
-        f"max_bin_diff={max_bin_diff:.4f}"
-    )
-    log(msg)
-
-    if verbose and (not QUIET):
-        class_ct = df2.groupby([split_col, aff_class_col]).size().unstack(fill_value=0)
-        class_prop = class_ct.div(class_ct.sum(axis=1), axis=0)
-        print("\n[verbose] affinity_class counts:\n", class_ct)
-        print("\n[verbose] affinity_class proportions:\n", class_prop.round(4))
-
-    if save_report_prefix is not None:
-        out = Path(save_report_prefix)
-        out.parent.mkdir(parents=True, exist_ok=True)
-
-        stats_df = pd.DataFrame([
-            {"split": "train", **{f"aff_{k}": v for k, v in tr_aff.items()}, **{f"len_{k}": v for k, v in tr_len.items()}},
-            {"split": "val",   **{f"aff_{k}": v for k, v in va_aff.items()}, **{f"len_{k}": v for k, v in va_len.items()}},
-        ])
-        class_ct = df2.groupby([split_col, aff_class_col]).size().unstack(fill_value=0)
-        class_prop = class_ct.div(class_ct.sum(axis=1), axis=0).reset_index()
-
-        stats_df.to_csv(out.with_suffix(".stats.csv"), index=False)
-        class_prop.to_csv(out.with_suffix(".class_prop.csv"), index=False)
+def prep_view(df_in: pd.DataFrame, binder_seq_col: str, iptm_col: str) -> pd.DataFrame:
+    out = df_in.copy()
+    out["target_sequence"] = out[COL_SEQ1].astype(str).str.strip()
+    out["sequence"]        = out[binder_seq_col].astype(str).str.strip()
+    out["label"]           = pd.to_numeric(out[COL_AFF], errors="coerce")
+    out[iptm_col]          = pd.to_numeric(out[iptm_col], errors="coerce")
+    out[COL_AFF]           = pd.to_numeric(out[COL_AFF], errors="coerce")
+    out = out.dropna(subset=["target_sequence", "sequence", "label"]).reset_index(drop=True)
+    return out[["target_sequence", "sequence", "label", "split",
+                iptm_col, COL_AFF, "affinity_class"]]
 
 
-# -------------------------
-# WT pooled (ESM2)
-# -------------------------
-@torch.no_grad()
-def wt_pooled_embeddings(seqs, tokenizer, model, batch_size=32, max_length=1022):
-    embs = []
-    for i in pbar(range(0, len(seqs), batch_size)):
-        batch = seqs[i:i + batch_size]
-        inputs = tokenizer(
-            batch,
-            padding=True,
-            truncation=True,
-            max_length=max_length,
-            return_tensors="pt",
-        )
-        inputs = {k: v.to(DEVICE) for k, v in inputs.items()}
-        out = model(**inputs)
-        h = out.last_hidden_state  # (B, L, H)
+# ======================
+# Dataset builders
+# ======================
 
-        attn = inputs["attention_mask"].unsqueeze(-1)  # (B, L, 1)
-        summed = (h * attn).sum(dim=1)                 # (B, H)
-        denom = attn.sum(dim=1).clamp(min=1e-9)        # (B, 1)
-        pooled = (summed / denom).detach().cpu().numpy()
-        embs.append(pooled)
-
-    return np.vstack(embs)
-
-
-# -------------------------
-# WT unpooled (ESM2)
-# -------------------------
-@torch.no_grad()
-def wt_unpooled_one(seq, tokenizer, model, cls_id, eos_id, max_length=1022):
-    tok = tokenizer(seq, padding=False, truncation=True, max_length=max_length, return_tensors="pt")
-    tok = {k: v.to(DEVICE) for k, v in tok.items()}
-    out = model(**tok)
-    h = out.last_hidden_state[0]           # (L, H)
-    attn = tok["attention_mask"][0].bool() # (L,)
-    ids = tok["input_ids"][0]
-
-    keep = attn.clone()
-    if cls_id is not None:
-        keep &= (ids != cls_id)
-    if eos_id is not None:
-        keep &= (ids != eos_id)
-
-    return h[keep].detach().cpu().to(torch.float16).numpy()
-
-def build_wt_unpooled_dataset(df_split: pd.DataFrame, out_dir: Path, tokenizer, model):
-    """
-    Expects df_split to have:
-      - target_sequence  (seq1)
-      - sequence         (binder seq2; WT binder)
-      - label, affinity_class, COL_AFF, COL_WT_IPTM
-    Saves a dataset where each row contains BOTH:
-      - target_embedding (Lt,H), target_attention_mask, target_length
-      - binder_embedding (Lb,H), binder_attention_mask, binder_length
-    """
-    cls_id = tokenizer.cls_token_id
-    eos_id = tokenizer.eos_token_id
-    H = model.config.hidden_size
-
-    features = Features({
-        "target_sequence": Value("string"),
-        "sequence": Value("string"),
-        "label": Value("float32"),
-        "affinity": Value("float32"),
-        "affinity_class": Value("string"),
-
-        "target_embedding": HFSequence(HFSequence(Value("float16"), length=H)),
-        "target_attention_mask": HFSequence(Value("int8")),
-        "target_length": Value("int64"),
-
-        "binder_embedding": HFSequence(HFSequence(Value("float16"), length=H)),
-        "binder_attention_mask": HFSequence(Value("int8")),
-        "binder_length": Value("int64"),
-
-        COL_WT_IPTM: Value("float32"),
-        COL_AFF: Value("float32"),
+def build_pooled_ds(view: pd.DataFrame, iptm_col: str,
+                    tgt_embs: np.ndarray, bnd_embs: np.ndarray) -> Dataset:
+    """Both target and binder are (N, H) pooled float32 arrays."""
+    return Dataset.from_dict({
+        "target_sequence":  view["target_sequence"].tolist(),
+        "sequence":         view["sequence"].tolist(),
+        "label":            view["label"].astype(float).tolist(),
+        "target_embedding": tgt_embs,           # (N, H_esm)    float32
+        "binder_embedding": bnd_embs,           # (N, H_binder) float32
+        "affinity":         view[COL_AFF].astype(float).tolist(),
+        "affinity_class":   view["affinity_class"].tolist(),
+        iptm_col:           view[iptm_col].astype(float).tolist(),
     })
 
-    def gen_rows(df: pd.DataFrame):
-        for r in pbar(df.itertuples(index=False), total=len(df)):
-            tgt = str(getattr(r, "target_sequence")).strip()
-            bnd = str(getattr(r, "sequence")).strip()
 
-            y = float(getattr(r, "label"))
-            aff = float(getattr(r, COL_AFF))
-            acls = str(getattr(r, "affinity_class"))
-
-            iptm = getattr(r, COL_WT_IPTM)
-            iptm = float(iptm) if pd.notna(iptm) else np.nan
-
-            # token embeddings for target + binder (both ESM)
-            t_emb = wt_unpooled_one(tgt, tokenizer, model, cls_id, eos_id, max_length=WT_MAX_LEN)  # (Lt,H)
-            b_emb = wt_unpooled_one(bnd, tokenizer, model, cls_id, eos_id, max_length=WT_MAX_LEN)  # (Lb,H)
-
-            t_list = t_emb.tolist()
-            b_list = b_emb.tolist()
-            Lt = len(t_list)
-            Lb = len(b_list)
-
-            yield {
-                "target_sequence": tgt,
-                "sequence": bnd,
-                "label": np.float32(y),
-                "affinity": np.float32(aff),
-                "affinity_class": acls,
-
-                "target_embedding": t_list,
-                "target_attention_mask": [1] * Lt,
-                "target_length": int(Lt),
-
-                "binder_embedding": b_list,
-                "binder_attention_mask": [1] * Lb,
-                "binder_length": int(Lb),
-
-                COL_WT_IPTM: np.float32(iptm) if not np.isnan(iptm) else np.float32(np.nan),
-                COL_AFF: np.float32(aff),
-            }
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ds = Dataset.from_generator(lambda: gen_rows(df_split), features=features)
-    ds.save_to_disk(str(out_dir), max_shard_size="1GB")
-    return ds
-
-def build_smiles_unpooled_paired_dataset(df_split: pd.DataFrame, out_dir: Path, wt_tokenizer, wt_model_unpooled,
-                                        smi_tok, smi_roformer):
+def build_unpooled_ds(view: pd.DataFrame, iptm_col: str,
+                      tgt_tok_embs, tgt_masks, tgt_lengths,
+                      bnd_tok_embs, bnd_masks, bnd_lengths) -> Dataset:
     """
-    df_split must have:
-      - target_sequence (seq1)
-      - sequence        (binder smiles string)
-      - label, affinity_class, COL_AFF, COL_SMI_IPTM
-    Saves rows with:
-      target_embedding (Lt,Ht) from ESM
-      binder_embedding (Lb,Hb) from PeptideCLM
+    Per-token lists for both sides.
+      target_embedding[i] : (Lt_i, H_esm)    float16 ndarray
+      binder_embedding[i] : (Lb_i, H_binder) float16 ndarray
     """
-    cls_id = wt_tokenizer.cls_token_id
-    eos_id = wt_tokenizer.eos_token_id
-    Ht = wt_model_unpooled.config.hidden_size
+    return Dataset.from_dict({
+        "target_sequence":        view["target_sequence"].tolist(),
+        "sequence":               view["sequence"].tolist(),
+        "label":                  view["label"].astype(float).tolist(),
 
-    Hb = getattr(smi_roformer.config, "hidden_size", None)
-    if Hb is None:
-        Hb = getattr(smi_roformer.config, "dim", None)
-    if Hb is None:
-        raise ValueError("Cannot infer Hb from smi_roformer config; print(smi_roformer.config) and set Hb manually.")
+        "target_embedding":       tgt_tok_embs,
+        "target_attention_mask":  tgt_masks,
+        "target_length":          tgt_lengths,
 
-    features = Features({
-        "target_sequence": Value("string"),
-        "sequence": Value("string"),
-        "label": Value("float32"),
-        "affinity": Value("float32"),
-        "affinity_class": Value("string"),
+        "binder_embedding":       bnd_tok_embs,
+        "binder_attention_mask":  bnd_masks,
+        "binder_length":          bnd_lengths,
 
-        "target_embedding": HFSequence(HFSequence(Value("float16"), length=Ht)),
-        "target_attention_mask": HFSequence(Value("int8")),
-        "target_length": Value("int64"),
-
-        "binder_embedding": HFSequence(HFSequence(Value("float16"), length=Hb)),
-        "binder_attention_mask": HFSequence(Value("int8")),
-        "binder_length": Value("int64"),
-
-        COL_SMI_IPTM: Value("float32"),
-        COL_AFF: Value("float32"),
+        "affinity":               view[COL_AFF].astype(float).tolist(),
+        "affinity_class":         view["affinity_class"].tolist(),
+        iptm_col:                 view[iptm_col].astype(float).tolist(),
     })
 
-    def gen_rows(df: pd.DataFrame):
-        for r in pbar(df.itertuples(index=False), total=len(df)):
-            tgt = str(getattr(r, "target_sequence")).strip()
-            bnd = str(getattr(r, "sequence")).strip()
 
-            y = float(getattr(r, "label"))
-            aff = float(getattr(r, COL_AFF))
-            acls = str(getattr(r, "affinity_class"))
+# ======================
+# ESM2 - shared target encoder
+# ======================
 
-            iptm = getattr(r, COL_SMI_IPTM)
-            iptm = float(iptm) if pd.notna(iptm) else np.nan
+def load_esm():
+    print(f"  Loading ESM2: {ESM_MODEL}")
+    tok   = AutoTokenizer.from_pretrained(ESM_MODEL)
+    model = EsmModel.from_pretrained(ESM_MODEL).to(DEVICE).eval()
+    return tok, model
 
-            # target token embeddings (ESM)
-            t_emb = wt_unpooled_one(tgt, wt_tokenizer, wt_model_unpooled, cls_id, eos_id, max_length=WT_MAX_LEN)
-            t_list = t_emb.tolist()
-            Lt = len(t_list)
-
-            # binder token embeddings (PeptideCLM)
-            _, tok_list, mask_list, lengths = smiles_embed_batch_return_both(
-                [bnd], smi_tok, smi_roformer, max_length=SMI_MAX_LEN
-            )
-            b_emb = tok_list[0]
-            b_list = b_emb.tolist()
-            Lb = int(lengths[0])
-            b_mask = mask_list[0].astype(np.int8).tolist()
-
-            yield {
-                "target_sequence": tgt,
-                "sequence": bnd,
-                "label": np.float32(y),
-                "affinity": np.float32(aff),
-                "affinity_class": acls,
-
-                "target_embedding": t_list,
-                "target_attention_mask": [1] * Lt,
-                "target_length": int(Lt),
-
-                "binder_embedding": b_list,
-                "binder_attention_mask": [int(x) for x in b_mask],
-                "binder_length": int(Lb),
-
-                COL_SMI_IPTM: np.float32(iptm) if not np.isnan(iptm) else np.float32(np.nan),
-                COL_AFF: np.float32(aff),
-            }
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ds = Dataset.from_generator(lambda: gen_rows(df_split), features=features)
-    ds.save_to_disk(str(out_dir), max_shard_size="1GB")
-    return ds
-
-
-# -------------------------
-# SMILES pooled + unpooled (PeptideCLM)
-# -------------------------
-def get_special_ids(tokenizer_obj):
-    cand = [
-        getattr(tokenizer_obj, "pad_token_id", None),
-        getattr(tokenizer_obj, "cls_token_id", None),
-        getattr(tokenizer_obj, "sep_token_id", None),
-        getattr(tokenizer_obj, "bos_token_id", None),
-        getattr(tokenizer_obj, "eos_token_id", None),
-        getattr(tokenizer_obj, "mask_token_id", None),
-    ]
-    return sorted({x for x in cand if x is not None})
 
 @torch.no_grad()
-def smiles_embed_batch_return_both(batch_sequences, tokenizer_obj, model_roformer, max_length):
-    tok = tokenizer_obj(
-        batch_sequences,
-        return_tensors="pt",
-        padding=True,
-        truncation=True,
-        max_length=max_length,
-    )
-    input_ids = tok["input_ids"].to(DEVICE)
-    attention_mask = tok["attention_mask"].to(DEVICE)
+def embed_esm_pooled(seqs, tok, model) -> np.ndarray:
+    """Returns (N, H) float32 - mean-pooled over non-pad tokens."""
+    all_embs = []
+    for i in pbar(range(0, len(seqs), ESM_BATCH), desc="    ESM2 pooled"):
+        batch = seqs[i:i + ESM_BATCH]
+        enc   = tok(batch, return_tensors="pt", padding=True,
+                    truncation=True, max_length=ESM_MAX_LEN)
+        ids  = enc["input_ids"].to(DEVICE)
+        mask = enc["attention_mask"].to(DEVICE)
+        h    = model(input_ids=ids, attention_mask=mask).last_hidden_state
+        attn_f = mask.unsqueeze(-1).float()
+        pooled = ((h * attn_f).sum(dim=1) /
+                  attn_f.sum(dim=1).clamp(min=1e-9)).cpu().numpy().astype(np.float32)
+        all_embs.append(pooled)
+    return np.vstack(all_embs)
 
-    outputs = model_roformer(input_ids=input_ids, attention_mask=attention_mask)
-    last_hidden = outputs.last_hidden_state  # (B, L, H)
 
-    special_ids = get_special_ids(tokenizer_obj)
+@torch.no_grad()
+def embed_esm_unpooled(seqs, tok, model):
+    """
+    Returns per-token lists (CLS/EOS/pad excluded).
+      tok_embs : list of (Lt_i, H) float16 arrays
+      masks    : list of (Lt_i,) int8  arrays  (all-ones)
+      lengths  : list of int
+    """
+    cls_id = tok.cls_token_id
+    eos_id = tok.eos_token_id
+
+    tok_embs, masks, lengths = [], [], []
+    for i in pbar(range(0, len(seqs), ESM_BATCH), desc="    ESM2 unpooled"):
+        batch = seqs[i:i + ESM_BATCH]
+        enc   = tok(batch, return_tensors="pt", padding=True,
+                    truncation=True, max_length=ESM_MAX_LEN)
+        ids  = enc["input_ids"].to(DEVICE)
+        mask = enc["attention_mask"].to(DEVICE)
+        h    = model(input_ids=ids, attention_mask=mask).last_hidden_state
+
+        for b in range(h.shape[0]):
+            keep = mask[b].bool()
+            if cls_id is not None:
+                keep = keep & (ids[b] != cls_id)
+            if eos_id is not None:
+                keep = keep & (ids[b] != eos_id)
+            emb = h[b, keep].cpu().to(torch.float16).numpy()
+            tok_embs.append(emb)
+            masks.append(np.ones(emb.shape[0], dtype=np.int8))
+            lengths.append(emb.shape[0])
+    return tok_embs, masks, lengths
+
+
+# ======================
+# Generic binder embedding helpers
+# ======================
+
+def _get_special_ids_t(tokenizer):
+    special_ids = sorted({
+        x for x in [
+            getattr(tokenizer, attr, None)
+            for attr in ("pad_token_id", "cls_token_id", "sep_token_id",
+                         "bos_token_id", "eos_token_id", "mask_token_id")
+        ] if x is not None
+    })
+    return (torch.tensor(special_ids, device=DEVICE, dtype=torch.long)
+            if special_ids else None)
+
+
+def _pool_and_unpool(last_hidden, input_ids, attention_mask, special_ids_t):
+    """Mean-pool over non-special valid tokens; also return per-token arrays."""
     valid = attention_mask.bool()
-    if len(special_ids) > 0:
-        sid = torch.tensor(special_ids, device=DEVICE, dtype=torch.long)
-        if hasattr(torch, "isin"):
-            valid = valid & (~torch.isin(input_ids, sid))
-        else:
-            m = torch.zeros_like(valid)
-            for s in special_ids:
-                m |= (input_ids == s)
-            valid = valid & (~m)
+    if special_ids_t is not None:
+        valid = valid & (~torch.isin(input_ids, special_ids_t))
 
     valid_f = valid.unsqueeze(-1).float()
-    summed = torch.sum(last_hidden * valid_f, dim=1)
-    denom = torch.clamp(valid_f.sum(dim=1), min=1e-9)
-    pooled = (summed / denom).detach().cpu().numpy()
+    pooled  = (
+        torch.sum(last_hidden * valid_f, dim=1) /
+        torch.clamp(valid_f.sum(dim=1), min=1e-9)
+    ).cpu().numpy().astype(np.float32)
 
-    token_emb_list, mask_list, lengths = [], [], []
+    tok_embs, masks, lengths = [], [], []
     for b in range(last_hidden.shape[0]):
-        emb = last_hidden[b, valid[b]]  # (Li, H)
-        token_emb_list.append(emb.detach().cpu().to(torch.float16).numpy())
-        li = emb.shape[0]
-        lengths.append(int(li))
-        mask_list.append(np.ones((li,), dtype=np.int8))
+        emb = last_hidden[b, valid[b]].cpu().to(torch.float16).numpy()
+        tok_embs.append(emb)
+        masks.append(np.ones(emb.shape[0], dtype=np.int8))
+        lengths.append(emb.shape[0])
+    return pooled, tok_embs, masks, lengths
 
-    return pooled, token_emb_list, mask_list, lengths
 
-def smiles_generate_embeddings_batched_both(seqs, tokenizer_obj, model_roformer, batch_size, max_length):
-    pooled_all = []
-    token_emb_all = []
-    mask_all = []
-    lengths_all = []
+# ======================
+# PeptideCLM - SMILES binder encoder
+# ======================
 
-    for i in pbar(range(0, len(seqs), batch_size)):
-        batch = seqs[i:i + batch_size]
-        pooled, tok_list, m_list, lens = smiles_embed_batch_return_both(
-            batch, tokenizer_obj, model_roformer, max_length
-        )
-        pooled_all.append(pooled)
-        token_emb_all.extend(tok_list)
-        mask_all.extend(m_list)
-        lengths_all.extend(lens)
+def load_peptideclm():
+    print(f"  Loading PeptideCLM: {PEPTIDECLM_MODEL}")
+    tok   = SMILES_SPE_Tokenizer(TOKENIZER_VOCAB, TOKENIZER_SPLITS)
+    model = (AutoModelForMaskedLM.from_pretrained(PEPTIDECLM_MODEL)
+             .roformer.to(DEVICE).eval())
+    return tok, model, _get_special_ids_t(tok)
 
-    return np.vstack(pooled_all), token_emb_all, mask_all, lengths_all
 
-def build_target_cache_from_wt_view(wt_view_train: pd.DataFrame, wt_view_val: pd.DataFrame):
-    wt_tok = AutoTokenizer.from_pretrained(WT_MODEL_NAME)
-    wt_model = EsmModel.from_pretrained(WT_MODEL_NAME).to(DEVICE).eval()
+@torch.no_grad()
+def embed_peptideclm(seqs, tok, model, sid_t):
+    pooled_all, tok_all, mask_all, len_all = [], [], [], []
+    for i in pbar(range(0, len(seqs), PEPTIDECLM_BATCH), desc="    PeptideCLM binder"):
+        batch = seqs[i:i + PEPTIDECLM_BATCH]
+        enc   = tok(batch, return_tensors="pt", padding=True,
+                    truncation=True, max_length=PEPTIDECLM_MAX_LEN)
+        ids  = enc["input_ids"].to(DEVICE)
+        mask = enc["attention_mask"].to(DEVICE)
+        h    = model(input_ids=ids, attention_mask=mask).last_hidden_state
+        p, t, m, l = _pool_and_unpool(h, ids, mask, sid_t)
+        pooled_all.append(p); tok_all.extend(t); mask_all.extend(m); len_all.extend(l)
+    return np.vstack(pooled_all), tok_all, mask_all, len_all
 
-    # compute target pooled embeddings once
-    tgt_wt_train = wt_view_train["target_sequence"].astype(str).tolist()
-    tgt_wt_val   = wt_view_val["target_sequence"].astype(str).tolist()
 
-    wt_train_tgt_emb = wt_pooled_embeddings(
-        tgt_wt_train, wt_tok, wt_model, batch_size=WT_BATCH, max_length=WT_MAX_LEN
-    )
-    wt_val_tgt_emb = wt_pooled_embeddings(
-        tgt_wt_val, wt_tok, wt_model, batch_size=WT_BATCH, max_length=WT_MAX_LEN
-    )
+# ======================
+# ChemBERTa - SMILES binder encoder
+# ======================
 
-    # build dict: target_sequence -> embedding
-    train_map = {s: e for s, e in zip(tgt_wt_train, wt_train_tgt_emb)}
-    val_map   = {s: e for s, e in zip(tgt_wt_val,   wt_val_tgt_emb)}
-    return wt_tok, wt_model, wt_train_tgt_emb, wt_val_tgt_emb, train_map, val_map
-# -------------------------
+def load_chemberta():
+    print(f"  Loading ChemBERTa: {CHEMBERTA_MODEL}")
+    tok   = AutoTokenizer.from_pretrained(CHEMBERTA_MODEL)
+    model = AutoModel.from_pretrained(CHEMBERTA_MODEL).to(DEVICE).eval()
+    return tok, model, _get_special_ids_t(tok)
+
+
+@torch.no_grad()
+def embed_chemberta(seqs, tok, model, sid_t):
+    pooled_all, tok_all, mask_all, len_all = [], [], [], []
+    for i in pbar(range(0, len(seqs), CHEMBERTA_BATCH), desc="    ChemBERTa binder"):
+        batch = seqs[i:i + CHEMBERTA_BATCH]
+        enc   = tok(batch, return_tensors="pt", padding=True,
+                    truncation=True, max_length=CHEMBERTA_MAX_LEN)
+        ids  = enc["input_ids"].to(DEVICE)
+        mask = enc["attention_mask"].to(DEVICE)
+        h    = model(input_ids=ids, attention_mask=mask).last_hidden_state
+        p, t, m, l = _pool_and_unpool(h, ids, mask, sid_t)
+        pooled_all.append(p); tok_all.extend(t); mask_all.extend(m); len_all.extend(l)
+    return np.vstack(pooled_all), tok_all, mask_all, len_all
+
+
+# ======================
+# WT branch (ESM2 × ESM2)
+# ======================
+
+def run_wt_branch(wt_train: pd.DataFrame, wt_val: pd.DataFrame,
+                  esm_tok, esm_model):
+    print("\n" + "="*55)
+    print("  Branch : WT  (ESM2 target × ESM2 binder)")
+    print("="*55)
+
+    pooled_splits, unpooled_splits = {}, {}
+
+    for split_name, view in [("train", wt_train), ("val", wt_val)]:
+        print(f"\n  [{split_name}] {len(view)} rows")
+        targets = view["target_sequence"].tolist()
+        binders = view["sequence"].tolist()
+
+        tgt_pooled = embed_esm_pooled(targets, esm_tok, esm_model)
+        bnd_pooled = embed_esm_pooled(binders, esm_tok, esm_model)
+
+        tgt_tok_embs, tgt_masks, tgt_lengths = embed_esm_unpooled(targets, esm_tok, esm_model)
+        bnd_tok_embs, bnd_masks, bnd_lengths = embed_esm_unpooled(binders, esm_tok, esm_model)
+
+        pooled_splits[split_name]   = build_pooled_ds(
+            view, COL_WT_IPTM, tgt_pooled, bnd_pooled)
+        unpooled_splits[split_name] = build_unpooled_ds(
+            view, COL_WT_IPTM,
+            tgt_tok_embs, tgt_masks, tgt_lengths,
+            bnd_tok_embs, bnd_masks, bnd_lengths)
+
+    pooled_out   = OUT_ROOT / "pair_wt_wt_pooled"
+    unpooled_out = OUT_ROOT / "pair_wt_wt_unpooled"
+    DatasetDict(pooled_splits).save_to_disk(str(pooled_out))
+    DatasetDict(unpooled_splits).save_to_disk(str(unpooled_out))
+    print(f"\n   WT pooled   to {pooled_out}")
+    print(f"   WT unpooled to {unpooled_out}")
+
+
+# ======================
+# SMILES branch (ESM2 × {PeptideCLM | ChemBERTa})
+# ======================
+
+def run_smiles_binder_model(name: str,
+                             smi_train: pd.DataFrame, smi_val: pd.DataFrame,
+                             esm_tok, esm_model,
+                             load_fn, embed_fn):
+    print("\n" + "="*55)
+    print(f"  Branch : SMILES  (ESM2 target × {name} binder)")
+    print("="*55)
+
+    binder_tok, binder_model, sid_t = load_fn()
+    pooled_splits, unpooled_splits  = {}, {}
+
+    for split_name, view in [("train", smi_train), ("val", smi_val)]:
+        print(f"\n  [{split_name}] {len(view)} rows")
+        targets = view["target_sequence"].tolist()
+        binders = view["sequence"].tolist()
+
+        print("    ESM2 target - pooled ...")
+        tgt_pooled = embed_esm_pooled(targets, esm_tok, esm_model)
+
+        print("    ESM2 target - unpooled ...")
+        tgt_tok_embs, tgt_masks, tgt_lengths = embed_esm_unpooled(
+            targets, esm_tok, esm_model)
+
+        print(f"    {name} binder - pooled + unpooled ...")
+        bnd_pooled, bnd_tok_embs, bnd_masks, bnd_lengths = embed_fn(
+            binders, binder_tok, binder_model, sid_t)
+
+        pooled_splits[split_name]   = build_pooled_ds(
+            view, COL_SMI_IPTM, tgt_pooled, bnd_pooled)
+        unpooled_splits[split_name] = build_unpooled_ds(
+            view, COL_SMI_IPTM,
+            tgt_tok_embs, tgt_masks, tgt_lengths,
+            bnd_tok_embs, bnd_masks, bnd_lengths)
+
+    suffix       = "" if name.lower() == "peptideclm" else f"_{name.lower()}"
+    pooled_out   = OUT_ROOT / f"pair_wt_smiles_pooled{suffix}"
+    unpooled_out = OUT_ROOT / f"pair_wt_smiles_unpooled{suffix}"
+    DatasetDict(pooled_splits).save_to_disk(str(pooled_out))
+    DatasetDict(unpooled_splits).save_to_disk(str(unpooled_out))
+    print(f"\n   {name} pooled   to {pooled_out}")
+    print(f"   {name} unpooled to {unpooled_out}")
+
+    del binder_model
+    torch.cuda.empty_cache()
+
+
+# ======================
 # Main
-# -------------------------
+# ======================
+
 def main():
-    log(f"[INFO] DEVICE: {DEVICE}")
+    print(f"Device  : {DEVICE}")
+    print(f"CSV     : {CSV_PATH}")
+    print(f"Out     : {OUT_ROOT}\n")
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
 
+    # ------------------------------------------------------------------
+    # 1. Load + dedup
+    # ------------------------------------------------------------------
     with section("load csv + dedup"):
         df = pd.read_csv(CSV_PATH)
-        for c in [COL_SEQ1, COL_SEQ2, COL_F2S, COL_REACT]:
+        print(f"Raw rows: {len(df)}")
+        df["orig_idx"] = df.index  # traceability only
+
+        for c in [COL_SEQ1, COL_SEQ2, COL_F2S, COL_REACT, COL_MERGE]:
             if c in df.columns:
                 df[c] = df[c].apply(lambda x: x.strip() if isinstance(x, str) else x)
-        
-        # Dedup
-        DEDUP_COLS = [COL_SEQ1, COL_SEQ2, COL_F2S, COL_REACT]
-        df = df.drop_duplicates(subset=DEDUP_COLS).reset_index(drop=True)
-        
-        print("Rows after dedup on", DEDUP_COLS, ":", len(df))
 
-        need = [COL_SEQ1, COL_SEQ2, COL_AFF, COL_F2S, COL_REACT, COL_WT_IPTM, COL_SMI_IPTM]
-        missing = [c for c in need if c not in df.columns]
-        if missing:
-            raise ValueError(f"Missing required columns: {missing}")
+        for col in [COL_SEQ1, COL_SEQ2, COL_AFF, COL_F2S, COL_REACT, COL_WT_IPTM, COL_SMI_IPTM]:
+            if col not in df.columns:
+                raise ValueError(f"Missing required column: '{col}'")
 
-        # numeric affinity for both branches
+        dedup_cols = [c for c in [COL_SEQ1, COL_SEQ2, COL_F2S, COL_REACT, COL_MERGE]
+                      if c in df.columns]
+        before = len(df)
+        df = df.drop_duplicates(subset=dedup_cols, keep="first").reset_index(drop=True)
+        print(f"After dedup pass 1 (raw columns)        : {len(df)}  (-{before - len(df)})")
+
         df[COL_AFF] = pd.to_numeric(df[COL_AFF], errors="coerce")
 
-    # WT subset + SMILES subset separately
-    with section("prepare wt/smiles subsets"):
-        # WT: requires a canonical peptide sequence (no X) + affinity
+    # ------------------------------------------------------------------
+    # 2. Prepare per-branch subsets
+    # ------------------------------------------------------------------
+    with section("prepare WT / SMILES subsets"):
+        # ── WT branch ──────────────────────────────────────────────────
+        # Both seq1 and seq2 must be canonical (no X) for ESM2
         df_wt = df.copy()
         df_wt["wt_sequence"] = df_wt[COL_SEQ2].astype(str).str.strip()
-        df_wt = df_wt.dropna(subset=[COL_AFF]).reset_index(drop=True)
-        df_wt = df_wt[df_wt["wt_sequence"].notna() & (df_wt["wt_sequence"] != "")]
-        df_wt = df_wt[~df_wt["wt_sequence"].str.contains("X", case=False, na=False)].reset_index(drop=True)
+        df_wt = df_wt.dropna(subset=[COL_AFF])
+        df_wt = df_wt[~df_wt[COL_SEQ1].astype(str).str.contains("X", case=False, na=False)]
+        df_wt = df_wt[df_wt["wt_sequence"] != ""]
+        df_wt = df_wt[~df_wt["wt_sequence"].str.contains("X", case=False, na=False)]
+        df_wt = df_wt.reset_index(drop=True)
 
-        # SMILES: requires affinity + a usable picked SMILES (UAA->REACT, else->Fasta2SMILES)
+        # ── SMILES branch ──────────────────────────────────────────────
+        # seq1 must be canonical (no X) for ESM2; binder SMILES picked
+        # by priority (Fasta2SMILES > REACT_SMILES > Merge_SMILES), then
+        # dedup pass 2 on (seq1, picked smiles_sequence)
         df_smi = df.copy()
-        df_smi = df_smi.dropna(subset=[COL_AFF]).reset_index(drop=True)
+        df_smi = df_smi.dropna(subset=[COL_AFF])
         df_smi = df_smi[
             pd.to_numeric(df_smi[COL_SMI_IPTM], errors="coerce").notna()
-        ].reset_index(drop=True) # empty iptm means sth wrong with their smiles sequence
+        ]
+        df_smi = df_smi[~df_smi[COL_SEQ1].astype(str).str.contains("X", case=False, na=False)]
+        df_smi = df_smi.reset_index(drop=True)
 
-        is_uaa = df_smi[COL_SEQ2].astype(str).str.contains("X", case=False, na=False)
-        df_smi["smiles_sequence"] = np.where(is_uaa, df_smi[COL_REACT], df_smi[COL_F2S])
-        df_smi["smiles_sequence"] = df_smi["smiles_sequence"].astype(str).str.strip()
-        df_smi = df_smi[df_smi["smiles_sequence"].notna() & (df_smi["smiles_sequence"] != "")]
-        df_smi = df_smi[~df_smi["smiles_sequence"].isin(["nan", "None"])].reset_index(drop=True)
+        df_smi["smiles_sequence"] = df_smi.apply(pick_smiles, axis=1)
+        df_smi = df_smi[df_smi["smiles_sequence"].notna()].reset_index(drop=True)
+        print(f"After requiring ≥1 valid SMILES         : {len(df_smi)}")
 
-        log(f"[counts] WT rows={len(df_wt)} | SMILES rows={len(df_smi)} (after per-branch filtering)")
+        # Dedup pass 2: (seq1, picked smiles_sequence)
+        before = len(df_smi)
+        df_smi = df_smi.drop_duplicates(
+            subset=[COL_SEQ1, "smiles_sequence"], keep="first"
+        ).reset_index(drop=True)
+        print(f"After dedup pass 2 (seq1, smiles_sequence): {len(df_smi)}  (-{before - len(df_smi)})")
 
-    # Split separately
-    with section("split wt and smiles separately"):
-        df_wt2 = make_distribution_matched_split(df_wt)
+        assert not df_smi.duplicated(subset=[COL_SEQ1, "smiles_sequence"]).any(), \
+            "BUG: duplicate (seq1, smiles_sequence) pairs remain!"
+
+        print(f"\n[counts] WT rows={len(df_wt)} | SMILES rows={len(df_smi)}")
+
+    # ------------------------------------------------------------------
+    # 3. Split
+    # ------------------------------------------------------------------
+    with section("split WT and SMILES separately"):
+        df_wt2  = make_distribution_matched_split(df_wt)
         df_smi2 = make_distribution_matched_split(df_smi)
 
-        # save split tables
-        wt_split_csv = OUT_ROOT / "binding_affinity_wt_meta_with_split.csv"
-        smi_split_csv = OUT_ROOT / "binding_affinity_smiles_meta_with_split.csv"
-        df_wt2.to_csv(wt_split_csv, index=False)
-        df_smi2.to_csv(smi_split_csv, index=False)
-        log(f"Saved WT split meta: {wt_split_csv}")
-        log(f"Saved SMILES split meta: {smi_split_csv}")
+        df_wt2.to_csv(OUT_ROOT / "binding_affinity_wt_meta_with_split.csv",   index=False)
+        df_smi2.to_csv(OUT_ROOT / "binding_affinity_smiles_meta_with_split.csv", index=False)
 
-        verify_split_before_embedding(
-            df2=df_wt2,
-            affinity_col=COL_AFF,
-            split_col="split",
-            seq_col="wt_sequence",
-            iptm_col=COL_WT_IPTM,
-            aff_class_col="affinity_class",
-            aff_bins=AFFINITY_Q_BINS,
-            save_report_prefix=str(OUT_ROOT / "wt_split_doublecheck_report"),
-            verbose=False,
-        )
-        verify_split_before_embedding(
-            df2=df_smi2,
-            affinity_col=COL_AFF,
-            split_col="split",
-            seq_col="smiles_sequence",
-            iptm_col=COL_SMI_IPTM,
-            aff_class_col="affinity_class",
-            aff_bins=AFFINITY_Q_BINS,
-            save_report_prefix=str(OUT_ROOT / "smiles_split_doublecheck_report"),
-            verbose=False,
-        )
+    # ------------------------------------------------------------------
+    # 4. Build split views
+    # ------------------------------------------------------------------
+    wt_view  = prep_view(df_wt2,  "wt_sequence",      COL_WT_IPTM)
+    smi_view = prep_view(df_smi2, "smiles_sequence",  COL_SMI_IPTM)
 
-    # Prepare split views
-    def prep_view(df_in: pd.DataFrame, binder_seq_col: str, iptm_col: str) -> pd.DataFrame:
-        out = df_in.copy()
-        out["target_sequence"] = out[COL_SEQ1].astype(str).str.strip()   # <-- NEW
-        out["sequence"] = out[binder_seq_col].astype(str).str.strip()   # binder
-        out["label"] = pd.to_numeric(out[COL_AFF], errors="coerce")
-        out[iptm_col] = pd.to_numeric(out[iptm_col], errors="coerce")
-        out[COL_AFF] = pd.to_numeric(out[COL_AFF], errors="coerce")
-        out = out.dropna(subset=["target_sequence", "sequence", "label"]).reset_index(drop=True)
-        return out[["target_sequence", "sequence", "label", "split", iptm_col, COL_AFF, "affinity_class"]]
-
-    wt_view = prep_view(df_wt2, "wt_sequence", COL_WT_IPTM)
-    smi_view = prep_view(df_smi2, "smiles_sequence", COL_SMI_IPTM)
-
-    # -------------------------
-    # Split views
-    # -------------------------
-    wt_train = wt_view[wt_view["split"] == "train"].reset_index(drop=True)
-    wt_val   = wt_view[wt_view["split"] == "val"].reset_index(drop=True)
+    wt_train  = wt_view[wt_view["split"]   == "train"].reset_index(drop=True)
+    wt_val    = wt_view[wt_view["split"]   == "val"].reset_index(drop=True)
     smi_train = smi_view[smi_view["split"] == "train"].reset_index(drop=True)
     smi_val   = smi_view[smi_view["split"] == "val"].reset_index(drop=True)
-    
-    
-    # =========================
-    # TARGET pooled embeddings (ESM) — SEPARATE per branch
-    # =========================
-    with section("TARGET pooled embeddings (ESM) — WT + SMILES separately"):
-        wt_tok = AutoTokenizer.from_pretrained(WT_MODEL_NAME)
-        wt_esm = EsmModel.from_pretrained(WT_MODEL_NAME).to(DEVICE).eval()
-    
-        # ---- WT targets ----
-        wt_train_tgt_emb = wt_pooled_embeddings(
-            wt_train["target_sequence"].astype(str).str.strip().tolist(),
-            wt_tok, wt_esm,
-            batch_size=WT_BATCH,
-            max_length=WT_MAX_LEN,
-        ).astype(np.float32)
-    
-        wt_val_tgt_emb = wt_pooled_embeddings(
-            wt_val["target_sequence"].astype(str).str.strip().tolist(),
-            wt_tok, wt_esm,
-            batch_size=WT_BATCH,
-            max_length=WT_MAX_LEN,
-        ).astype(np.float32)
-    
-        # ---- SMILES targets ----
-        smi_train_tgt_emb = wt_pooled_embeddings(
-            smi_train["target_sequence"].astype(str).str.strip().tolist(),
-            wt_tok, wt_esm,
-            batch_size=WT_BATCH,
-            max_length=WT_MAX_LEN,
-        ).astype(np.float32)
-    
-        smi_val_tgt_emb = wt_pooled_embeddings(
-            smi_val["target_sequence"].astype(str).str.strip().tolist(),
-            wt_tok, wt_esm,
-            batch_size=WT_BATCH,
-            max_length=WT_MAX_LEN,
-        ).astype(np.float32)
-    
-    
-    # =========================
-    # WT pooled binder embeddings (binder = WT peptide)
-    # =========================
-    with section("WT pooled binder embeddings + save"):
-        wt_train_emb = wt_pooled_embeddings(
-            wt_train["sequence"].astype(str).str.strip().tolist(),
-            wt_tok, wt_esm,
-            batch_size=WT_BATCH,
-            max_length=WT_MAX_LEN,
-        ).astype(np.float32)
-    
-        wt_val_emb = wt_pooled_embeddings(
-            wt_val["sequence"].astype(str).str.strip().tolist(),
-            wt_tok, wt_esm,
-            batch_size=WT_BATCH,
-            max_length=WT_MAX_LEN,
-        ).astype(np.float32)
-    
-        wt_train_ds = Dataset.from_dict({
-            "target_sequence": wt_train["target_sequence"].tolist(),
-            "sequence": wt_train["sequence"].tolist(),
-            "label": wt_train["label"].astype(float).tolist(),
-            "target_embedding": wt_train_tgt_emb,
-            "embedding": wt_train_emb,
-            COL_WT_IPTM: wt_train[COL_WT_IPTM].astype(float).tolist(),
-            COL_AFF: wt_train[COL_AFF].astype(float).tolist(),
-            "affinity_class": wt_train["affinity_class"].tolist(),
-        })
-    
-        wt_val_ds = Dataset.from_dict({
-            "target_sequence": wt_val["target_sequence"].tolist(),
-            "sequence": wt_val["sequence"].tolist(),
-            "label": wt_val["label"].astype(float).tolist(),
-            "target_embedding": wt_val_tgt_emb,
-            "embedding": wt_val_emb,
-            COL_WT_IPTM: wt_val[COL_WT_IPTM].astype(float).tolist(),
-            COL_AFF: wt_val[COL_AFF].astype(float).tolist(),
-            "affinity_class": wt_val["affinity_class"].tolist(),
-        })
-    
-        wt_pooled_dd = DatasetDict({"train": wt_train_ds, "val": wt_val_ds})
-        wt_pooled_out = OUT_ROOT / "pair_wt_wt_pooled"
-        wt_pooled_dd.save_to_disk(str(wt_pooled_out))
-        log(f"Saved WT pooled -> {wt_pooled_out}")
-    
-    
-    # =========================
-    # SMILES pooled binder embeddings (binder = SMILES via PeptideCLM)
-    # =========================
-    with section("SMILES pooled binder embeddings + save"):
-        smi_tok = SMILES_SPE_Tokenizer(TOKENIZER_VOCAB, TOKENIZER_SPLITS)
-        smi_roformer = (
-            AutoModelForMaskedLM
-            .from_pretrained(SMI_MODEL_NAME)
-            .roformer
-            .to(DEVICE)
-            .eval()
+
+    print(f"\nSplit sizes - WT:    train={len(wt_train)}  val={len(wt_val)}")
+    print(f"Split sizes - SMILES: train={len(smi_train)}  val={len(smi_val)}")
+
+    # ------------------------------------------------------------------
+    # 5. Load ESM2 once - shared across all branches
+    # ------------------------------------------------------------------
+    print("\nLoading ESM2 (shared target encoder) ...")
+    esm_tok, esm_model = load_esm()
+
+    # ------------------------------------------------------------------
+    # 6. WT branch
+    # ------------------------------------------------------------------
+    run_wt_branch(wt_train, wt_val, esm_tok, esm_model)
+
+    # ------------------------------------------------------------------
+    # 7. SMILES branches
+    # ------------------------------------------------------------------
+    if RUN_PEPTIDECLM:
+        run_smiles_binder_model(
+            "peptideclm", smi_train, smi_val,
+            esm_tok, esm_model,
+            load_fn=load_peptideclm,
+            embed_fn=embed_peptideclm,
         )
-    
-        smi_train_pooled, _, _, _ = smiles_generate_embeddings_batched_both(
-            smi_train["sequence"].astype(str).str.strip().tolist(),
-            smi_tok, smi_roformer,
-            batch_size=SMI_BATCH,
-            max_length=SMI_MAX_LEN,
+
+    if RUN_CHEMBERTA:
+        run_smiles_binder_model(
+            "chemberta", smi_train, smi_val,
+            esm_tok, esm_model,
+            load_fn=load_chemberta,
+            embed_fn=embed_chemberta,
         )
-    
-        smi_val_pooled, _, _, _ = smiles_generate_embeddings_batched_both(
-            smi_val["sequence"].astype(str).str.strip().tolist(),
-            smi_tok, smi_roformer,
-            batch_size=SMI_BATCH,
-            max_length=SMI_MAX_LEN,
-        )
-    
-        smi_train_ds = Dataset.from_dict({
-            "target_sequence": smi_train["target_sequence"].tolist(),
-            "sequence": smi_train["sequence"].tolist(),
-            "label": smi_train["label"].astype(float).tolist(),
-            "target_embedding": smi_train_tgt_emb,
-            "embedding": smi_train_pooled.astype(np.float32),
-            COL_SMI_IPTM: smi_train[COL_SMI_IPTM].astype(float).tolist(),
-            COL_AFF: smi_train[COL_AFF].astype(float).tolist(),
-            "affinity_class": smi_train["affinity_class"].tolist(),
-        })
-    
-        smi_val_ds = Dataset.from_dict({
-            "target_sequence": smi_val["target_sequence"].tolist(),
-            "sequence": smi_val["sequence"].tolist(),
-            "label": smi_val["label"].astype(float).tolist(),
-            "target_embedding": smi_val_tgt_emb,
-            "embedding": smi_val_pooled.astype(np.float32),
-            COL_SMI_IPTM: smi_val[COL_SMI_IPTM].astype(float).tolist(),
-            COL_AFF: smi_val[COL_AFF].astype(float).tolist(),
-            "affinity_class": smi_val["affinity_class"].tolist(),
-        })
-    
-        smi_pooled_dd = DatasetDict({"train": smi_train_ds, "val": smi_val_ds})
-        smi_pooled_out = OUT_ROOT / "pair_wt_smiles_pooled"
-        smi_pooled_dd.save_to_disk(str(smi_pooled_out))
-        log(f"Saved SMILES pooled -> {smi_pooled_out}")
 
-
-    # =========================
-    # WT unpooled paired (ESM target + ESM binder) + save
-    # =========================
-    with section("WT unpooled paired embeddings + save"):
-        wt_tok_unpooled = wt_tok                       # reuse tokenizer
-        wt_esm_unpooled = wt_esm                       # reuse model
-
-        wt_unpooled_out = OUT_ROOT / "pair_wt_wt_unpooled"
-        wt_unpooled_dd = DatasetDict({
-            "train": build_wt_unpooled_dataset(wt_train, wt_unpooled_out / "train",
-                                               wt_tok_unpooled, wt_esm_unpooled),
-            "val":   build_wt_unpooled_dataset(wt_val,   wt_unpooled_out / "val",
-                                               wt_tok_unpooled, wt_esm_unpooled),
-        })
-        wt_unpooled_dd.save_to_disk(str(wt_unpooled_out))
-        log(f"Saved WT unpooled -> {wt_unpooled_out}")
-
-
-    # =========================
-    # SMILES unpooled paired (ESM target + PeptideCLM binder) + save
-    # =========================
-    with section("SMILES unpooled paired embeddings + save"):
-        smi_unpooled_out = OUT_ROOT / "pair_wt_smiles_unpooled"
-        smi_unpooled_dd = DatasetDict({
-            "train": build_smiles_unpooled_paired_dataset(
-                smi_train, smi_unpooled_out / "train",
-                wt_tok, wt_esm,
-                smi_tok, smi_roformer
-            ),
-            "val": build_smiles_unpooled_paired_dataset(
-                smi_val, smi_unpooled_out / "val",
-                wt_tok, wt_esm,
-                smi_tok, smi_roformer
-            ),
-        })
-        smi_unpooled_dd.save_to_disk(str(smi_unpooled_out))
-        log(f"Saved SMILES unpooled -> {smi_unpooled_out}")
-
-    log(f"\n[DONE] All datasets saved under: {OUT_ROOT}")
+    print(f"\n All done. Datasets saved under: {OUT_ROOT}")
 
 
 if __name__ == "__main__":

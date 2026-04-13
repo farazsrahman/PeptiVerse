@@ -51,8 +51,9 @@ def load_split_paired(path: str):
 # Collate: pooled paired
 # -----------------------------
 def collate_pair_pooled(batch):
-    Pt = torch.tensor([x["target_embedding"] for x in batch], dtype=torch.float32)  # (B,Ht)
-    Pb = torch.tensor([x["binder_embedding"] for x in batch], dtype=torch.float32)  # (B,Hb)
+    binder_key = "binder_embedding" if "binder_embedding" in batch[0] else "embedding"
+    Pt = torch.tensor([x["target_embedding"] for x in batch], dtype=torch.float32)
+    Pb = torch.tensor([x[binder_key] for x in batch], dtype=torch.float32)
     y  = torch.tensor([float(x["label"]) for x in batch], dtype=torch.float32)
     return Pt, Pb, y
 
@@ -147,7 +148,7 @@ class CrossAttnUnpooled(nn.Module):
         self.layers = nn.ModuleList([])
         for _ in range(n_layers):
             self.layers.append(nn.ModuleDict({
-                "attn_tb": nn.MultiheadAttention(hidden, n_heads, dropout=dropout, batch_first=True),
+                "attn_tb": nn.MultiheadAttention(hidden, n_heads, dropout=dropout, batch_first=True), # (B, L, H) for embeddings now
                 "attn_bt": nn.MultiheadAttention(hidden, n_heads, dropout=dropout, batch_first=True),
                 "n1t": nn.LayerNorm(hidden),
                 "n2t": nn.LayerNorm(hidden),
@@ -272,7 +273,8 @@ def objective_crossattn(trial: optuna.Trial, mode: str, train_ds, val_ds) -> flo
     # infer dims from first row
     if mode == "pooled":
         Ht = len(train_ds[0]["target_embedding"])
-        Hb = len(train_ds[0]["binder_embedding"])
+        binder_key = "binder_embedding" if "binder_embedding" in train_ds.column_names else "embedding"
+        Hb = len(train_ds[0][binder_key])
         collate = collate_pair_pooled
         model = CrossAttnPooled(Ht, Hb, hidden=hidden, n_heads=n_heads, n_layers=n_layers, dropout=dropout).to(DEVICE)
         train_loader = DataLoader(train_ds, batch_size=batch, shuffle=True, num_workers=4, pin_memory=True, collate_fn=collate)
@@ -349,7 +351,8 @@ def run(dataset_path: str, out_dir: str, mode: str, n_trials: int = 50):
 
     if mode == "pooled":
         Ht = len(train_ds[0]["target_embedding"])
-        Hb = len(train_ds[0]["binder_embedding"])
+        binder_key = "binder_embedding" if "binder_embedding" in train_ds.column_names else "embedding"
+        Hb = len(train_ds[0][binder_key])
         model = CrossAttnPooled(Ht, Hb, hidden=hidden, n_heads=n_heads, n_layers=n_layers, dropout=dropout).to(DEVICE)
         collate = collate_pair_pooled
         train_loader = DataLoader(train_ds, batch_size=batch, shuffle=True, num_workers=4, pin_memory=True, collate_fn=collate)

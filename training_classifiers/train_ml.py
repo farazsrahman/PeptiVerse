@@ -55,11 +55,9 @@ def _stack_embeddings(col) -> np.ndarray:
 def load_split_data(dataset_path: str) -> SplitData:
     ds = load_from_disk(dataset_path)
 
-    # Case A: DatasetDict with train/val
     if isinstance(ds, DatasetDict) and "train" in ds and "val" in ds:
         train_ds, val_ds = ds["train"], ds["val"]
     else:
-        # Case B: Single dataset with "split" column
         if "split" not in ds.column_names:
             raise ValueError(
                 "Dataset must be a DatasetDict(train/val) or have a 'split' column."
@@ -201,7 +199,6 @@ def train_svm(X_train, y_train, X_val, y_val, params):
 def train_linearsvm_calibrated(X_train, y_train, X_val, y_val, params):
     """
     Fast linear SVM (LinearSVC) + probability calibration.
-    Usually much faster than SVC on large datasets.
     """
     base = LinearSVC(
         C=float(params["C"]),
