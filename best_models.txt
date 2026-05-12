@@ -1,6 +1,6 @@
 Properties, Best_Model_WT, Best_Model_SMILES, Type, Threshold_WT, Threshold_SMILES, 
 Hemolysis, SVM, CNN (chemberta), Classifier, 0.2521, 0.564,
-Non-Fouling, Transformer, ENET (peptideclm), Classifier, 0.57, 0.6969, 
+Non-Fouling, Transformer, ENET (peptideclm), Classifier, 0.712, 0.697, 
 Solubility, CNN, Transformer (peptideclm), Classifier, 0.377, 0.329,
 Permeability (Penetrance), SVM, SVM (chemberta), Classifier, 0.5493, 0.573, 
 Toxicity, -, CNN (chemberta), Classifier, -, 0.49, 

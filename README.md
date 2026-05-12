@@ -59,7 +59,7 @@ python download_light.py
 # Test in inference
 python inference.py
 ```
-- Full model clone (will clone all model weights)
+- Full model clone (will clone all best model weights)
 ```bash
 # Clone repository
 git clone https://huggingface.co/ChatterjeeLab/PeptiVerse
@@ -70,6 +70,10 @@ pip install -r requirements.txt
 # Run inference
 python inference.py
 ```
+> **Note:** This clones best model weights only. For full access:
+> - **All model weights** (best + seed ensembles for uncertainty quantification): [Zenodo](https://zenodo.org/records/19989009)
+> - **Training datasets** (embeddings + splits): [HuggingFace Dataset](https://huggingface.co/datasets/ChatterjeeLab/PeptiVerse_data)
+
 ## Installation 🌟
 ### Minimal Setup
 - Easy start-up environment (using transformers, xgboost models)
@@ -106,7 +110,7 @@ PeptiVerse/
 ├── best_models.txt            # Model selection manifest
 └── requirements.txt           # Python dependencies
 ```
-For full data access, please download the corresponding `training_data_cleaned` and `training_classifiers` from zenodo. The current Huggingface repo only hosts best model weights and meta data with splits labels.
+For full data access, please download the corresponding `training_data_cleaned` and `training_classifiers` from [HuggingFace Dataset](https://huggingface.co/datasets/ChatterjeeLab/PeptiVerse_data) and [Zenodo](https://zenodo.org/records/19989009). The current Huggingface repo only hosts best model weights and meta data with splits labels.
 
 ## Training Data Collection 🌟
 
@@ -197,11 +201,11 @@ For full data access, please download the corresponding `training_data_cleaned` 
 | Property | Best Model (Sequence) | Best Model (SMILES) | Task Type | Threshold (Sequence) | Threshold (SMILES) |
 |---|---|---|---|---|---|
 | Hemolysis | SVM | CNN (chemberta) | Classifier | 0.2521 | 0.564 |
-| Non-Fouling | Transformer | ENET (peptideclm) | Classifier | 0.57 | 0.6969 |
-| Solubility | CNN | – | Classifier | 0.377 | – |
+| Non-Fouling | Transformer | ENET (peptideclm) | Classifier | 0.712 | 0.6969 |
+| Solubility | CNN | Transformer (peptideclm) | Classifier | 0.377 | 0.329 |
 | Permeability (Penetrance) | SVM | SVM (chemberta) | Classifier | 0.5493 | 0.573 |
 | Toxicity | – | CNN (chemberta) | Classifier | – | 0.49 |
-| Binding Affinity | unpooled | unpooled | Regression | – | – |
+| Binding Affinity | pooled | pooled (chemberta) | Regression | – | – |
 | Permeability (PAMPA) | – | CNN (chemberta) | Regression | – | – |
 | Permeability (Caco-2) | – | SVR (chemberta) | Regression | – | – |
 | Half-life | Transformer | XGB (peptideclm) | Regression | – | – |
@@ -212,11 +216,11 @@ For full data access, please download the corresponding `training_data_cleaned` 
 | Property | Best Model (WT) | Best Model (SMILES) | Task Type | Threshold (WT) | Threshold (SMILES) |
 |---|---|---|---|---|---|
 | Hemolysis | XGB | CNN (chemberta) | Classifier | 0.2801 | 0.564 |
-| Non-Fouling | Transformer | XGB (peptideclm) | Classifier | 0.57 | 0.3892 |
-| Solubility | CNN | – | Classifier | 0.377 | – |
+| Non-Fouling | Transformer | XGB (peptideclm) | Classifier | 0.712 | 0.3892 |
+| Solubility | CNN | Transformer (peptideclm) | Classifier | 0.377 | 0.329 |
 | Permeability (Penetrance) | XGB | XGB (chemberta) | Classifier | 0.4301 | 0.5028 |
 | Toxicity | – | CNN (chemberta) | Classifier | – | 0.49 |
-| Binding Affinity | wt_wt_pooled | chemberta_smiles_pooled | Regression | – | – |
+| Binding Affinity | pooled | pooled (chemberta) | Regression | – | – |
 | Permeability (PAMPA) | – | CNN (chemberta) | Regression | – | – |
 | Permeability (Caco-2) | – | SVR (chemberta) | Regression | – | – |
 | Half-life | Transformer | XGB (peptideclm) | Regression | – | – |
@@ -237,13 +241,13 @@ python app.py
 Under the `training_data_cleaned`, we provided the generated embeddings in huggingface dataset format. The following scripts are the steps used to generate the data.
 
 ### Dataset integration
-- All properties are provided with raw_data/split_ready_csvs/[huggingface_datasets](https://huggingface.co/docs/datasets/en/index).
+- All processed training datasets are available at [ChatterjeeLab/PeptiVerse_data](https://huggingface.co/datasets/ChatterjeeLab/PeptiVerse_data). 
 - Selective download the data you need with `huggingface-cli`
 ```bash
-huggingface-cli download ChatterjeeLab/PeptiVerse \
+huggingface-cli download ChatterjeeLab/PeptiVerse_data \
   --include "training_data_cleaned/**" \     # only this folder
   --exclude "**/*.pt" "**/*.joblib" \     # skip weights/artifacts
-  --local-dir PeptiVerse_partial \
+  --local-dir PeptiVerse_data \
   --local-dir-use-symlinks False      # make real copies
 ```
 - Or in python
@@ -251,10 +255,10 @@ huggingface-cli download ChatterjeeLab/PeptiVerse \
 from huggingface_hub import snapshot_download
 
 local_dir = snapshot_download(
-    repo_id="ChatterjeeLab/PeptiVerse",
+    repo_id="ChatterjeeLab/PeptiVerse_data",
     allow_patterns=["training_data_cleaned/**"],     # only this folder
     ignore_patterns=["**/*.pt", "**/*.joblib"],     # skip weights/artifacts
-    local_dir="PeptiVerse_partial",
+    local_dir="PeptiVerse_data",
     local_dir_use_symlinks=False,                   # make real copies
 )
 print("Downloaded to:", local_dir)
