@@ -19,13 +19,7 @@ seed_everything(1986)
 
 EMB_TAG_TO_FOLDER_SUFFIX = {
     "wt":         "wt",
-    "peptideclm": "smiles",
-    "chemberta":  "chemberta",
-}
-
-EMB_TAG_TO_RUNTIME_MODE = {
-    "wt":         "wt",
-    "peptideclm": "smiles",
+    "peptideclm": "peptideclm",
     "chemberta":  "chemberta",
 }
 
@@ -778,7 +772,7 @@ class PeptiVersePredictor:
 
                 # infer emb_tag
                 if emb_tag is None:
-                    emb_tag = col
+                    emb_tag = "wt"
 
                 model_dir = self._resolve_dir(prop_key, model_name, emb_tag)
                 kind, obj, art = load_artifact(model_dir, self.device)
@@ -1054,7 +1048,7 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parent  # current script folder
 
     predictor = PeptiVersePredictor(
-        manifest_path=root / "best_models.txt",
+        manifest_path=root / "basic_models.txt",
         classifier_weight_root=root
     )
     print(predictor.training_root)
@@ -1065,17 +1059,21 @@ if __name__ == "__main__":
     smiles = "C(C)C[C@@H]1NC(=O)[C@@H]2CCCN2C(=O)[C@@H](CC(C)C)NC(=O)[C@@H](CC(C)C)N(C)C(=O)[C@H](C)NC(=O)[C@H](Cc2ccccc2)NC1=O"
 
     print(predictor.predict_property("hemolysis",   "wt",     seq))
-    print(predictor.predict_property("hemolysis",   "smiles",     smiles, uncertainty=True))
-    print(predictor.predict_property("nf",    "wt",     seq, uncertainty=True))
-    print(predictor.predict_property("nf",    "smiles",     smiles, uncertainty=True))
+    print(predictor.predict_property("hemolysis",   "smiles",     smiles, uncertainty=False))
+    print(predictor.predict_property("nf",    "wt",     seq, uncertainty=False))
+    print(predictor.predict_property("nf",    "smiles",     smiles, uncertainty=False))
     print(predictor.predict_binding_affinity("wt",  target_seq=seq, binder_str="GIGAVLKVLT"))
-    print(predictor.predict_binding_affinity("wt",  target_seq=seq, binder_str="GIGAVLKVLT", uncertainty=True))
+    print(predictor.predict_binding_affinity("wt",  target_seq=seq, binder_str="GIGAVLKVLT", uncertainty=False))
     seq1 = "GIGAVLKVLTTGLPALISWIKRKRQQ"
     seq2 = "ACDEFGHIKLMNPQRSTVWY"
     
-    r1 = predictor.predict_binding_affinity("wt",  target_seq=seq2, binder_str="GIGAVLKVLT", uncertainty=True)
-    r2 = predictor.predict_property("nf", "wt", seq1, uncertainty=True)
-    r3 = predictor.predict_property("nf", "wt", seq2, uncertainty=True)
+    r1 = predictor.predict_binding_affinity("wt",  target_seq=seq2, binder_str="GIGAVLKVLT", uncertainty=False)
+    r2 = predictor.predict_property("nf", "wt", seq1, uncertainty=False)
+    r3 = predictor.predict_property("nf", "wt", seq2, uncertainty=False)
+    r4 = predictor.predict_binding_affinity("wt",  target_seq=seq2, binder_str=smiles, uncertainty=False)
+    r5 = predictor.predict_property("halflife",  "smiles", smiles)
     print(r1)
     print(r2)
     print(r3)
+    print(r4)
+    print(r5)

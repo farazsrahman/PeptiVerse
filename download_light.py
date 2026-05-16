@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from huggingface_hub import snapshot_download
 from inference import (
     PeptiVersePredictor,
     read_best_manifest_csv,
-    canon_model,
+    _parse_model_and_emb,
+    EMB_TAG_TO_FOLDER_SUFFIX,
 )
 
 # -----------------------------
 # Config
 # -----------------------------
-root = Path(__file__).resolve().parent  # current script folder
-MODEL_REPO = "ChatterjeeLab/PeptiVerse"  
-DEFAULT_ASSETS_DIR = Path(root)   # where downloaded models live
+root = Path(__file__).resolve().parent
+MODEL_REPO = "ChatterjeeLab/PeptiVerse"
+DEFAULT_ASSETS_DIR = Path(root)
 DEFAULT_MANIFEST = Path("./basic_models.txt")
 
 BANNED_MODELS = {"svm", "enet", "svm_gpu", "enet_gpu"}
@@ -26,25 +26,41 @@ BANNED_MODELS = {"svm", "enet", "svm_gpu", "enet_gpu"}
 def _norm_prop_disk(prop_key: str) -> str:
     return "half_life" if prop_key == "halflife" else prop_key
 
-def _resolve_expected_model_dir(prop_key: str, model_name: str, mode: str) -> str:
+
+def _resolve_expected_model_dir(
+    prop_key: str, model_name: str, emb_tag: Optional[str]
+) -> str:
+    """
+    Resolve the subfolder path inside training_classifiers/<property>/.
+
+    Args:
+        prop_key:   manifest property key, e.g. 'hemolysis', 'halflife'.
+        model_name: canonical model string, e.g. 'xgb', 'cnn', 'transformer'.
+        emb_tag:    embedding tag from manifest: 'wt', 'peptideclm', or 'chemberta'.
+                    None means WT (falls back to 'wt').
+    """
     disk_prop = _norm_prop_disk(prop_key)
     base = f"training_classifiers/{disk_prop}"
 
-    # binding affinity is special: its label is pooled/unpooled and folder uses wt_<mode>_<pooled|unpooled>
+    folder_suffix = EMB_TAG_TO_FOLDER_SUFFIX.get(emb_tag or "wt", emb_tag or "wt")
+
     if prop_key == "binding_affinity":
-        pooled_or_unpooled = model_name  # "pooled" or "unpooled"
-        return f"{base}/wt_{mode}_{pooled_or_unpooled}"
+        return f"{base}/{model_name}"
 
-    # halflife special folders
-    if prop_key == "halflife":
-        if model_name in {"xgb_wt_log", "xgb_smiles"}:
-            return f"{base}/{model_name}"
-        if mode == "wt" and model_name == "transformer":
+    # ------------------------------------------------------------------
+    # halflife WT: folders carry a _log suffix
+    # ------------------------------------------------------------------
+    if prop_key == "halflife" and (emb_tag is None or emb_tag == "wt"):
+        if model_name == "transformer":
             return f"{base}/transformer_wt_log"
-        if model_name == "xgb":
-            return f"{base}/{'xgb_wt_log' if mode == 'wt' else 'xgb_smiles'}"
+        if model_name in {"xgb", "xgb_reg"}:
+            return f"{base}/xgb_wt_log"
 
-    return f"{base}/{model_name}_{mode}"
+    # ------------------------------------------------------------------
+    # Default: <model>_<folder_suffix>
+    # e.g. cnn_chemberta, xgb_peptideclm, transformer_wt
+    # ------------------------------------------------------------------
+    return f"{base}/{model_name}_{folder_suffix}"
 
 
 def build_allow_patterns_from_manifest(manifest_path: Path) -> List[str]:
@@ -52,19 +68,19 @@ def build_allow_patterns_from_manifest(manifest_path: Path) -> List[str]:
 
     allow: List[str] = []
 
-    # For each property, fetch best artifacts for wt + smiles
     for prop_key, row in best.items():
-        for mode, label in [("wt", row.best_wt), ("smiles", row.best_smiles)]:
-            m = canon_model(label)
-            if m is None:
+        for col, parsed in [("wt", row.best_wt), ("smiles", row.best_smiles)]:
+            if parsed is None:
                 continue
 
-            if m in BANNED_MODELS:
-                m = "xgb"
+            model_name, emb_tag = parsed
 
-            model_dir = _resolve_expected_model_dir(prop_key, m, mode)
+            # Replace banned models with xgb
+            if model_name in BANNED_MODELS:
+                model_name = "xgb"
 
-            # fetch only "basic" artifacts, not everything in the folder
+            model_dir = _resolve_expected_model_dir(prop_key, model_name, emb_tag)
+
             allow += [
                 f"{model_dir}/best_model.json",
                 f"{model_dir}/best_model.pt",
@@ -72,6 +88,7 @@ def build_allow_patterns_from_manifest(manifest_path: Path) -> List[str]:
                 f"{model_dir}/best_model*.json",
             ]
 
+    # Deduplicate while preserving order
     seen = set()
     out = []
     for p in allow:
@@ -106,39 +123,49 @@ def download_assets(
 def main():
     import argparse
 
-    ap = argparse.ArgumentParser(description="Lightweight PeptiVerse inference with on-demand model download.")
-    ap.add_argument("--repo", default=MODEL_REPO, help="HF repo id containing weights/assets.")
-    ap.add_argument("--manifest", default=str(DEFAULT_MANIFEST), help="Path to best_models.txt")
-    ap.add_argument("--assets", default=str(DEFAULT_ASSETS_DIR), help="Where to store downloaded assets")
-    ap.add_argument("--device", default=None, help="cuda / cpu / cuda:0, etc")
+    ap = argparse.ArgumentParser(
+        description="Lightweight PeptiVerse inference with on-demand model download."
+    )
+    ap.add_argument("--repo",     default=MODEL_REPO,              help="HF repo id containing weights/assets.")
+    ap.add_argument("--manifest", default=str(DEFAULT_MANIFEST),   help="Path to best_models.txt")
+    ap.add_argument("--assets",   default=str(DEFAULT_ASSETS_DIR), help="Where to store downloaded assets")
+    ap.add_argument("--device",   default=None,                    help="cuda / cpu / cuda:0, etc")
+    ap.add_argument("--dry-run",  action="store_true",             help="Print allow-patterns without downloading")
 
-    ap.add_argument("--property", default="hemolysis", help="Property key (e.g. hemolysis, solubility, ...)")
-    ap.add_argument("--mode", default="wt", choices=["wt", "smiles"], help="Input type: wt=AA sequence, smiles=SMILES")
-    ap.add_argument("--input", default="GIGAVLKVLTTGLPALISWIKRKRQQ", help="Sequence or SMILES string")
-    ap.add_argument("--target_seq", default=None, help="Target WT sequence for binding_affinity")
-    ap.add_argument("--binder", default=None, help="Binder string (AA or SMILES) for binding_affinity")
+    ap.add_argument("--property",   default="hemolysis")
+    ap.add_argument("--mode",       default="wt", choices=["wt", "smiles"])
+    ap.add_argument("--input",      default="GIGAVLKVLTTGLPALISWIKRKRQQ")
+    ap.add_argument("--target_seq", default="GIGAVLKVLTTGLPALISWIKRKRQQ")
+    ap.add_argument("--binder",     default="GIGAVLKV")
     args = ap.parse_args()
 
     manifest_path = Path(args.manifest)
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found: {manifest_path}")
 
-    assets_dir = download_assets(args.repo, manifest_path=manifest_path, out_dir=Path(args.assets))
+    if args.dry_run:
+        patterns = build_allow_patterns_from_manifest(manifest_path)
+        print(f"Would download {len(patterns)} patterns:")
+        for p in patterns:
+            print(" ", p)
+        return
 
-    """ OPTIONAL TEST CODE
+    assets_dir = download_assets(
+        args.repo, manifest_path=manifest_path, out_dir=Path(args.assets)
+    )
+
+    """TEST CODE
     predictor = PeptiVersePredictor(
-        manifest_path="basic_models.txt",  # use the downloaded copy to be consistent
+        manifest_path=manifest_path,
         classifier_weight_root=str(assets_dir),
         device=args.device,
     )
-
     if args.property == "binding_affinity":
         if not args.target_seq or not args.binder:
             raise ValueError("For binding_affinity, provide --target_seq and --binder.")
         out = predictor.predict_binding_affinity(args.mode, target_seq=args.target_seq, binder_str=args.binder)
     else:
         out = predictor.predict_property(args.property, args.mode, args.input)
-
     print(out)
     """
 
