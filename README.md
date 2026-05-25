@@ -82,13 +82,13 @@ pip install -r requirements.txt
 ```
 ### Full Setup
 - Additional access to trained SVM and ElastNet models requires installation of `RAPIDS cuML`, with instructions available from their official [github page](https://github.com/rapidsai/cuml) (**CUDA-capable GPU required**).
-- Optional: pre-compiled Singularity/Apptainer environment (7.52G) is available at [Google drive](https://drive.google.com/file/d/1RJQ9HK0_gsPOhRo5H5ZmH_MYcpJqQD7e/view?usp=sharing) with everything you need (still need CUDA/GPU to load cuML models).
+- Optional: pre-compiled Singularity/Apptainer environment (5.68G) is available at [Google drive](https://drive.google.com/file/d/1ybLJNTC3BITIqBd8IO09nOOm4PKwD4iS/view?usp=sharing) with everything you need (still need CUDA/GPU to load cuML models). The SHA256 for checking is `48619796ef0adc81bc420021821e5ee3d9b2176bf1f564104e06dc1ce56b3498`, check via `shasum -a 256 peptiverse.sif`. 
     ```
     # test
     apptainer exec peptiverse.sif python -c "import sys; print(sys.executable)"
 
     # run inference (see below)
-    apptainer exec peptiverse.sif python inference.py
+    apptainer exec --nv peptiverse.sif python inference.py
     ```
 ## Repository Structure 🌟
 This repo contains important large files for [PeptiVerse](https://huggingface.co/spaces/ChatterjeeLab/PeptiVerse), an interactive app for peptide property prediction. [Paper link.](https://www.biorxiv.org/content/10.64898/2025.12.31.697180v1)
@@ -111,6 +111,14 @@ PeptiVerse/
 └── requirements.txt           # Python dependencies
 ```
 For full data access, please download the corresponding `training_data_cleaned` and `training_classifiers` from [HuggingFace Dataset](https://huggingface.co/datasets/ChatterjeeLab/PeptiVerse_data) and [Zenodo](https://zenodo.org/records/19989009). The current Huggingface repo only hosts best model weights and meta data with splits labels.
+
+```
+1. Download and extract the Zenodo archive.
+2. Download or clone this repository.
+3. Copy/merge the repository `training_classifiers/` contents into the extracted Zenodo `training_classifiers/` directory, preserving the folder structure.
+`rsync -av --ignore-existing training_classifiers/ /path/to/zenodo_extracted/training_classifiers/`
+4. Do not replace the entire Zenodo folder blindly; merge files so that large training outputs from Zenodo and updated best-model weights from this repository coexist.
+```
 
 ## Training Data Collection 🌟
 
@@ -241,7 +249,7 @@ python app.py
 Under the `training_data_cleaned`, we provided the generated embeddings in huggingface dataset format. The following scripts are the steps used to generate the data.
 
 ### Dataset integration
-- All processed training datasets are available at [ChatterjeeLab/PeptiVerse_data](https://huggingface.co/datasets/ChatterjeeLab/PeptiVerse_data). 
+- All processed training datasets are available at [ChatterjeeLab/PeptiVerse\_data](https://huggingface.co/datasets/ChatterjeeLab/PeptiVerse_data). 
 - Selective download the data you need with `huggingface-cli`
 ```bash
 huggingface-cli download ChatterjeeLab/PeptiVerse_data \
