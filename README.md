@@ -2,6 +2,18 @@
 license: apache-2.0
 ---
 
+# Faraz's Fork of PeptiVerse
+
+This clone is setup with uv. You will still need to download the git lfs from the hf repo.
+```shell
+# Pull models down via Git LFS
+git remote add hf https://huggingface.co/ChatterjeeLab/PeptiVerse
+git lfs pull hf
+
+# Download dependencies captured in the pyproject.toml
+uv sync
+``` 
+
 ![Overview of PeptiVerse](peptiverse-cover.png)
 
 # PeptiVerse: A Unified Platform for Therapeutic Peptide Property Prediction 🧬🌌
